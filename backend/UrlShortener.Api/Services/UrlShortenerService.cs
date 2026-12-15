@@ -1,5 +1,7 @@
+using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using UrlShortener.Api.Data;
+using UrlShortener.Api.Exceptions;
 using UrlShortener.Api.Models;
 
 namespace UrlShortener.Api.Services;
@@ -20,11 +22,12 @@ public class UrlShortenerService : IUrlShortenerService
             : request.CustomAlias.Trim();
 
         if (!IsThisThingValidOrNot(alias))
-            throw new ArgumentException("Alias may only contain letters, numbers, and hyphens (2–64 characters).");
+            throw new InvalidAliasException("Alias may only contain letters, numbers, and hyphens (2–64 characters).");
 
         var exists = await _db.ShortenedUrls.AnyAsync(u => u.Alias == alias);
+        
         if (exists)
-            throw new InvalidOperationException($"The alias '{alias}' is already taken.");
+            throw new AliasAlreadyTakenException(alias);
 
         var entry = new ShortenedUrl
         {
@@ -87,9 +90,25 @@ public class UrlShortenerService : IUrlShortenerService
 
     // --- Private helpers ---
 
+    // Lowercase + digits only: a subset of what IsThisThingValidOrNot accepts, chosen so
+    // aliases are safe to read aloud and to paste. Hyphens are deliberately excluded because
+    // a random draw could produce leading, trailing, or doubled separators.
+    private const string AliasAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+
+    // 36^7 ≈ 78 billion combinations — collisions stay negligible at this exercise's scale.
+    private const int AliasLength = 7;
+
     private static string GenerateAlias()
     {
-        return new string(""); // Placeholder for alias generation logic
+        // string.Create writes straight into the new string's buffer, so no intermediate
+        // char[] is allocated. TState is the alphabet, keeping the lambda static (no closure).
+        return string.Create(AliasLength, AliasAlphabet, static (alias, alphabet) =>
+        {
+            for (var i = 0; i < alias.Length; i++)
+            {
+                alias[i] = alphabet[RandomNumberGenerator.GetInt32(alphabet.Length)];
+            }
+        });
     }
 
     private static bool IsThisThingValidOrNot(string alias)

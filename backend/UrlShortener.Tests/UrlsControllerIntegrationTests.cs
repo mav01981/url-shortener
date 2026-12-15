@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using FluentAssertions;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Data.Sqlite;
@@ -47,6 +48,16 @@ public class UrlsControllerIntegrationTests : IClassFixture<WebApplicationFactor
     private HttpClient CreateClient() => _factory.CreateClient(
         new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
 
+    // Arranges a record that already exists in the database, so a test can exercise the
+    // duplicate-alias path without depending on a preceding POST having succeeded.
+    private async Task SeedExistingUrlAsync(string alias, string fullUrl)
+    {
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        db.ShortenedUrls.Add(new ShortenedUrl { Alias = alias, FullUrl = fullUrl });
+        await db.SaveChangesAsync();
+    }
+
     // --- POST /shorten ---
 
     [Fact]
@@ -59,15 +70,13 @@ public class UrlsControllerIntegrationTests : IClassFixture<WebApplicationFactor
             fullUrl = "https://example.com/some/path"
         });
 
-        if(!response.IsSuccessStatusCode)
-        {
-            var errorContent = await response.Content.ReadAsStringAsync();
-            throw new Exception($"Request failed with status code {response.StatusCode}: {errorContent}");
-        }
-        //response.StatusCode.Should().Be(HttpStatusCode.Created);
+        response.StatusCode.Should().Be(HttpStatusCode.Created);
+
+        // Assert the short URL against the alias actually minted for this request: a bare
+        // Contains("/") would also pass for the full URL, so it would prove nothing.
         var body = await response.Content.ReadFromJsonAsync<ShortenUrlResponse>();
-        body!.ShortUrl.Should().Contain("/");
-        body.FullUrl.Should().Be("https://example.com/some/path");
+        body!.FullUrl.Should().Be("https://example.com/some/path");
+        body.ShortUrl.Should().EndWith($"/{body.Alias}");
     }
 
     [Fact]
@@ -82,6 +91,10 @@ public class UrlsControllerIntegrationTests : IClassFixture<WebApplicationFactor
         });
 
         response.StatusCode.Should().Be(HttpStatusCode.Created);
+
+        // Location is where the created resource now lives — the redirect route for the alias.
+        response.Headers.Location!.ToString().Should().Be("/my-alias");
+
         var body = await response.Content.ReadFromJsonAsync<ShortenUrlResponse>();
         body!.Alias.Should().Be("my-alias");
     }
@@ -90,11 +103,55 @@ public class UrlsControllerIntegrationTests : IClassFixture<WebApplicationFactor
     public async Task Post_Shorten_DuplicateAlias_Returns400()
     {
         var client = CreateClient();
+        await SeedExistingUrlAsync("clash", "https://existing.com");
 
-        await client.PostAsJsonAsync("/shorten", new { fullUrl = "https://a.com", customAlias = "clash" });
         var response = await client.PostAsJsonAsync("/shorten", new { fullUrl = "https://b.com", customAlias = "clash" });
 
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        // Assert the envelope's message, not just the status: [ApiController] also produces
+        // 400s, so the status alone wouldn't prove this came from the domain-error mapping.
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        body.RootElement.GetProperty("error").GetString().Should().Contain("already taken");
+    }
+
+    [Theory]
+    [InlineData("a")]           // below the 2-character minimum
+    [InlineData("has spaces")]  // character outside the allowed set
+    [InlineData("under_score")] // character outside the allowed set
+    [InlineData("dots.here")]
+    public async Task Post_Shorten_InvalidAlias_Returns400FromDomainMapping(string customAlias)
+    {
+        var client = CreateClient();
+
+        var response = await client.PostAsJsonAsync("/shorten",
+            new { fullUrl = "https://example.com", customAlias });
+
+        await AssertRejectedAsInvalidAliasAsync(response);
+    }
+
+    [Fact]
+    public async Task Post_Shorten_AliasLongerThan64Characters_Returns400FromDomainMapping()
+    {
+        var client = CreateClient();
+
+        // Built rather than inlined: InlineData needs a compile-time constant, and counting 65
+        // characters by eye in a string literal is a good way to write a 64-character test.
+        var response = await client.PostAsJsonAsync("/shorten",
+            new { fullUrl = "https://example.com", customAlias = new string('a', 65) });
+
+        await AssertRejectedAsInvalidAliasAsync(response);
+    }
+
+    // Asserts the rejection is the InvalidAliasException mapping, not just any 400: [ApiController]
+    // produces 400s too, and only GlobalExceptionMiddleware writes this { "error": ... } envelope.
+    private static async Task AssertRejectedAsInvalidAliasAsync(HttpResponseMessage response)
+    {
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        body.RootElement.GetProperty("error").GetString()
+            .Should().Contain("may only contain letters, numbers, and hyphens");
     }
 
     [Fact]
@@ -127,7 +184,10 @@ public class UrlsControllerIntegrationTests : IClassFixture<WebApplicationFactor
 
         var response = await client.GetAsync("/redir");
 
-        response.StatusCode.Should().Be(HttpStatusCode.PermanentRedirect);
+        response.StatusCode.Should().Be(HttpStatusCode.Redirect);
+
+        // Trailing slash is ASP.NET's, not this API's: Redirect() runs the stored URL through
+        // UrlHelper.Content, which normalises an absolute URL with no path to "…/".
         response.Headers.Location!.ToString().Should().Be("https://target.com/");
     }
 

@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using UrlShortener.Api.Data;
+using UrlShortener.Api.Exceptions;
 using UrlShortener.Api.Models;
 using UrlShortener.Api.Services;
 using Xunit;
@@ -54,7 +55,7 @@ public class UrlShortenerServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task ShortenAsync_WithDuplicateAlias_ThrowsInvalidOperationException()
+    public async Task ShortenAsync_WithDuplicateAlias_ThrowsAliasAlreadyTakenException()
     {
         var request = new ShortenUrlRequest
         {
@@ -70,7 +71,7 @@ public class UrlShortenerServiceTests : IDisposable
         };
 
         await _sut.Invoking(s => s.ShortenAsync(secondRequest, BaseUrl))
-            .Should().ThrowAsync<InvalidOperationException>()
+            .Should().ThrowAsync<AliasAlreadyTakenException>()
             .WithMessage("*duplicate*");
     }
 
@@ -79,7 +80,7 @@ public class UrlShortenerServiceTests : IDisposable
     [InlineData("this-alias-is-way-too-long-to-be-accepted-by-the-service-because-it-exceeds-64-characters")]
     [InlineData("bad alias")]  // contains space
     [InlineData("bad/alias")]  // contains slash
-    public async Task ShortenAsync_WithInvalidAlias_ThrowsArgumentException(string alias)
+    public async Task ShortenAsync_WithInvalidAlias_ThrowsInvalidAliasException(string alias)
     {
         var request = new ShortenUrlRequest
         {
@@ -88,7 +89,7 @@ public class UrlShortenerServiceTests : IDisposable
         };
 
         await _sut.Invoking(s => s.ShortenAsync(request, BaseUrl))
-            .Should().ThrowAsync<ArgumentException>();
+            .Should().ThrowAsync<InvalidAliasException>();
     }
 
     [Fact]
@@ -98,6 +99,17 @@ public class UrlShortenerServiceTests : IDisposable
         var r2 = await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://two.com" }, BaseUrl);
 
         r1.Alias.Should().NotBe(r2.Alias);
+    }
+
+    [Fact]
+    public async Task ShortenAsync_GeneratedAlias_ObeysDocumentedAliasRules()
+    {
+        // Arrange & Act
+        var result = await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://example.com" }, BaseUrl);
+
+        // Assert
+        result.Alias.Length.Should().BeInRange(2, 64);
+        result.Alias.AsEnumerable().Should().OnlyContain(c => char.IsLetterOrDigit(c) || c == '-');
     }
 
     // --- GetFullUrlAsync ---
@@ -111,7 +123,7 @@ public class UrlShortenerServiceTests : IDisposable
             CustomAlias = "test-alias"
         }, BaseUrl);
 
-        var result =  _sut.GetFullUrlAsync("test-alias").GetAwaiter().GetResult();
+        var result =  await _sut.GetFullUrlAsync("test-alias");
 
         result.Should().Be("https://example.com");
     }

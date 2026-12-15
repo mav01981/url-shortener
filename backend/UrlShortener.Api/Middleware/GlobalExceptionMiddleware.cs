@@ -1,5 +1,5 @@
-using System.Net;
 using System.Text.Json;
+using UrlShortener.Api.Exceptions;
 
 namespace UrlShortener.Api.Middleware;
 
@@ -20,23 +20,28 @@ public class GlobalExceptionMiddleware
         {
             await _next(context);
         }
+        catch (DomainException ex)
+        {
+            // Expected: the caller sent something we can't accept. Not a server fault, so this
+            // is informational — logging it at Error with a stack trace would be noise.
+            _logger.LogInformation("Rejected {Method} {Path}: {Reason}",
+                context.Request.Method, context.Request.Path, ex.Message);
+
+            await WriteErrorResponseAsync(context, StatusCodes.Status400BadRequest, ex.Message);
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unhandled exception for {Method} {Path}", context.Request.Method, context.Request.Path);
-            await WriteErrorResponseAsync(context, ex);
+            await WriteErrorResponseAsync(context, StatusCodes.Status500InternalServerError,
+                "An unexpected error occurred. Please try again later.");
         }
     }
 
-    private static async Task WriteErrorResponseAsync(HttpContext context, Exception ex)
+    private static async Task WriteErrorResponseAsync(HttpContext context, int statusCode, string message)
     {
         context.Response.ContentType = "application/json";
-        context.Response.StatusCode = (int)HttpStatusCode.InternalServerError;
+        context.Response.StatusCode = statusCode;
 
-        var response = new
-        {
-            error = "An unexpected error occurred. Please try again later."
-        };
-
-        await context.Response.WriteAsync(JsonSerializer.Serialize(response));
+        await context.Response.WriteAsync(JsonSerializer.Serialize(new { error = message }));
     }
 }
