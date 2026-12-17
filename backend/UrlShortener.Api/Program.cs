@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using UrlShortener.Api.Data;
 using UrlShortener.Api.Middleware;
+using UrlShortener.Api.Options;
 using UrlShortener.Api.Services;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -19,6 +20,13 @@ builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlite($"Data Source={dbPath}"));
 
 builder.Services.AddScoped<IUrlShortenerService, UrlShortenerService>();
+
+// Page size for GET /urls comes from configuration, so it can change per environment without a
+// deploy; ValidateOnStart fails fast on a bad value instead of on the first page request.
+builder.Services.AddOptions<PagingOptions>()
+    .Bind(builder.Configuration.GetSection(PagingOptions.SectionName))
+    .Validate(o => o.PageSize > 0, "Paging:PageSize must be greater than zero.")
+    .ValidateOnStart();
 
 // CORS – allow the React dev server and any configured frontend origin
 var allowedOrigins = builder.Configuration.GetSection("AllowedOrigins").Get<string[]>()

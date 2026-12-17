@@ -35,16 +35,24 @@ describe('api service', () => {
       .rejects.toThrow('Alias already taken.');
   });
 
-  it('listAll sends GET to /urls', async () => {
+  it('listAll sends GET to /urls and returns the page', async () => {
+    const mockPage = {
+      items: [{ alias: 'abc', fullUrl: 'https://ex.com', shortUrl: 'http://host/abc' }],
+      page: 1,
+      pageSize: 20,
+      totalCount: 1,
+      totalPages: 1,
+    };
     globalThis.fetch = vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => [],
+      json: async () => mockPage,
     } as Response);
 
-    await api.listAll();
+    const result = await api.listAll();
 
     expect(fetch).toHaveBeenCalledWith('/urls');
+    expect(result).toEqual(mockPage);
   });
 
   it('delete sends DELETE to /{alias}', async () => {

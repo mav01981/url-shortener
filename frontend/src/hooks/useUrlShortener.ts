@@ -23,7 +23,7 @@ export function useUrlShortener(): UseUrlShortenerReturn {
     setError(null);
     try {
       const data = await api.listAll();
-      setUrls(data);
+      setUrls(data.items);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load URLs.');
     } finally {

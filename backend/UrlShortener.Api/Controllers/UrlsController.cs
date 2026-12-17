@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
 using UrlShortener.Api.Models;
+using UrlShortener.Api.Options;
 using UrlShortener.Api.Services;
 
 namespace UrlShortener.Api.Controllers;
@@ -9,11 +11,13 @@ public class UrlsController : ControllerBase
 {
     private readonly IUrlShortenerService _service;
     private readonly ILogger<UrlsController> _logger;
+    private readonly PagingOptions _paging;
 
-    public UrlsController(IUrlShortenerService service, ILogger<UrlsController> logger)
+    public UrlsController(IUrlShortenerService service, ILogger<UrlsController> logger, IOptions<PagingOptions> paging)
     {
         _service = service;
         _logger = logger;
+        _paging = paging.Value;
     }
 
     // POST /shorten
@@ -27,13 +31,14 @@ public class UrlsController : ControllerBase
         return Created($"/{shortened.Alias}", shortened);
     }
 
-    // GET /urls
+    // GET /urls?page=2
     [HttpGet("urls")]
-    [ProducesResponseType(typeof(IEnumerable<UrlListItem>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetAll(CancellationToken ct)
+    [ProducesResponseType(typeof(UrlListPage), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetAll([FromQuery] int? page, CancellationToken ct)
     {
-        var baseUrl = GetBaseUrl();
-        var urls = await _service.GetAllAsync(baseUrl, ct);
+        var pageRequest = new PageRequest(Math.Max(page ?? 1, 1), _paging.PageSize);
+
+        var urls = await _service.GetAllAsync(GetBaseUrl(), pageRequest, ct);
         return Ok(urls);
     }
 

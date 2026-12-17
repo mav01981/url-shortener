@@ -15,6 +15,14 @@ export interface UrlListItem {
   shortUrl: string;
 }
 
+export interface UrlListPage {
+  items: UrlListItem[];
+  page: number;
+  pageSize: number;
+  totalCount: number;
+  totalPages: number;
+}
+
 export interface ApiError {
   error: string;
 }

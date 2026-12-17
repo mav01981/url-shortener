@@ -22,12 +22,15 @@ public interface IUrlShortenerService
     Task<string?> GetFullUrlAsync(string alias, CancellationToken ct);
 
     /// <summary>
-    /// Retrieves all shortened URL entries from the database, ordered by creation date in descending order. Each entry includes the alias, full URL, and the constructed short URL based on the provided base URL.
+    /// Retrieves one page of shortened URL entries, newest first, with the totals needed to page
+    /// through the rest. Each entry includes the alias, full URL, and the constructed short URL
+    /// based on the provided base URL.
     /// </summary>
     /// <param name="baseUrl"></param>
+    /// <param name="page">Which slice of the list to read.</param>
     /// <param name="ct">Cancels the query, e.g. when the client disconnects.</param>
     /// <returns></returns>
-    Task<IEnumerable<UrlListItem>> GetAllAsync(string baseUrl, CancellationToken ct);
+    Task<UrlListPage> GetAllAsync(string baseUrl, PageRequest page, CancellationToken ct);
 
     /// <summary>
     /// Deletes the entry that has the given alias, if there is one.

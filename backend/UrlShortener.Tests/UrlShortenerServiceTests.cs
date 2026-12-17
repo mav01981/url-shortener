@@ -162,7 +162,7 @@ public class UrlShortenerServiceTests : IDisposable
         await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://one.com", CustomAlias = "one" }, BaseUrl, _ct);
         await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://two.com", CustomAlias = "two" }, BaseUrl, _ct);
 
-        var results = (await _sut.GetAllAsync(BaseUrl, _ct)).ToList();
+        var results = (await _sut.GetAllAsync(BaseUrl, new PageRequest(1, 100), _ct)).Items;
 
         results.Should().HaveCount(2);
         results.Should().Contain(r => r.Alias == "one");
@@ -174,7 +174,7 @@ public class UrlShortenerServiceTests : IDisposable
     {
         await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://example.com", CustomAlias = "abc" }, BaseUrl, _ct);
 
-        var results = (await _sut.GetAllAsync(BaseUrl, _ct)).ToList();
+        var results = (await _sut.GetAllAsync(BaseUrl, new PageRequest(1, 100), _ct)).Items;
 
         results.Single().ShortUrl.Should().Be($"{BaseUrl}/abc");
     }
@@ -182,9 +182,45 @@ public class UrlShortenerServiceTests : IDisposable
     [Fact]
     public async Task GetAllAsync_WhenEmpty_ReturnsEmptyList()
     {
-        var results = await _sut.GetAllAsync(BaseUrl, _ct);
+        var results = await _sut.GetAllAsync(BaseUrl, new PageRequest(1, 100), _ct);
 
-        results.Should().BeEmpty();
+        results.Items.Should().BeEmpty();
+    }
+
+    // --- Paging ---
+
+    [Fact]
+    public async Task GetAllAsync_WithPageSizeTwo_SplitsNewestFirstAcrossPages()
+    {
+        await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://one.com", CustomAlias = "one" }, BaseUrl, _ct);
+        await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://two.com", CustomAlias = "two" }, BaseUrl, _ct);
+        await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://three.com", CustomAlias = "three" }, BaseUrl, _ct);
+
+        var first = await _sut.GetAllAsync(BaseUrl, new PageRequest(1, 2), _ct);
+        var second = await _sut.GetAllAsync(BaseUrl, new PageRequest(2, 2), _ct);
+
+        // Newest first, with Id deciding the order when all three writes share a clock tick.
+        first.Items.Select(u => u.Alias).Should().Equal("three", "two");
+        first.Page.Should().Be(1);
+        first.TotalCount.Should().Be(3);
+        first.TotalPages.Should().Be(2);
+
+        second.Items.Select(u => u.Alias).Should().Equal("one");
+        second.Page.Should().Be(2);
+        second.TotalPages.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task GetAllAsync_PastTheLastPage_ReturnsEmptyList()
+    {
+        await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://one.com", CustomAlias = "only" }, BaseUrl, _ct);
+
+        var results = await _sut.GetAllAsync(BaseUrl, new PageRequest(2, 10), _ct);
+
+        results.Items.Should().BeEmpty();
+        // The totals still describe the whole collection, not the empty page.
+        results.TotalCount.Should().Be(1);
+        results.TotalPages.Should().Be(1);
     }
 
     // --- DeleteAsync ---

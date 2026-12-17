@@ -6,8 +6,10 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using UrlShortener.Api.Data;
 using UrlShortener.Api.Models;
+using UrlShortener.Api.Options;
 using Xunit;
 
 namespace UrlShortener.Tests;
@@ -243,9 +245,10 @@ public class UrlsControllerIntegrationTests : IClassFixture<WebApplicationFactor
         var response = await client.GetAsync("/urls");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        var body = await response.Content.ReadFromJsonAsync<List<UrlListItem>>();
-        body!.Should().Contain(u => u.Alias == "list-one");
-        body.Should().Contain(u => u.Alias == "list-two");
+        var body = await response.Content.ReadFromJsonAsync<UrlListPage>();
+        body!.Items.Should().Contain(u => u.Alias == "list-one");
+        body.Items.Should().Contain(u => u.Alias == "list-two");
+        body.TotalCount.Should().Be(2);
     }
 
     [Fact]
@@ -267,12 +270,13 @@ public class UrlsControllerIntegrationTests : IClassFixture<WebApplicationFactor
         var response = await client.GetAsync("/urls");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        var body = await response.Content.ReadFromJsonAsync<List<UrlListItem>>();
-        body!.Select(static u => u.Alias).Should().Equal("newest", "middle", "oldest");
+        var body = await response.Content.ReadFromJsonAsync<UrlListPage>();
+        body!.Items.Select(static u => u.Alias).Should().Equal("newest", "middle", "oldest");
+        body.TotalPages.Should().Be(1);
     }
 
     [Fact]
-    public async Task Get_Urls_ItemMatchesTheContractShape()
+    public async Task Get_Urls_ResponseMatchesTheContractShape()
     {
         var client = CreateClient();
         await client.PostAsJsonAsync("/shorten", new { fullUrl = "https://example.com", customAlias = "shape" });
@@ -283,7 +287,11 @@ public class UrlsControllerIntegrationTests : IClassFixture<WebApplicationFactor
 
         // Same reasoning as the POST shape test: assert the raw JSON, not a deserialised DTO.
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        var item = body.RootElement.EnumerateArray().Single();
+        body.RootElement.EnumerateObject().Select(static p => p.Name)
+            .Should().BeEquivalentTo("items", "page", "pageSize", "totalCount", "totalPages");
+        body.RootElement.GetProperty("totalPages").GetInt32().Should().Be(1);
+
+        var item = body.RootElement.GetProperty("items").EnumerateArray().Single();
         item.EnumerateObject().Select(static p => p.Name)
             .Should().BeEquivalentTo("alias", "fullUrl", "shortUrl");
         item.GetProperty("alias").GetString().Should().Be("shape");
@@ -291,16 +299,54 @@ public class UrlsControllerIntegrationTests : IClassFixture<WebApplicationFactor
     }
 
     [Fact]
-    public async Task Get_Urls_WhenNoneExist_ReturnsEmptyArray()
+    public async Task Get_Urls_WhenNoneExist_ReturnsEmptyPage()
     {
         var client = CreateClient();
 
-        var response = await client.GetAsync("/urls");
+        var page = await client.GetFromJsonAsync<UrlListPage>("/urls");
 
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        body.RootElement.ValueKind.Should().Be(JsonValueKind.Array);
-        body.RootElement.GetArrayLength().Should().Be(0);
+        page!.Items.Should().BeEmpty();
+        page.Page.Should().Be(1);
+        page.TotalCount.Should().Be(0);
+        page.TotalPages.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Get_Urls_SecondPage_ReturnsTheSliceAfterTheConfiguredPageSize()
+    {
+        // Read the page size back from configuration instead of hardcoding it: that proves the
+        // setting reaches the controller through IOptions, and the test survives the setting changing.
+        var pageSize = _factory.Services.GetRequiredService<IOptions<PagingOptions>>().Value.PageSize;
+        var now = DateTime.UtcNow;
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.ShortenedUrls.AddRange(Enumerable.Range(1, pageSize + 1).Select(i => new ShortenedUrl
+            {
+                Alias = $"page-{i}",
+                FullUrl = $"https://example.com/{i}",
+                CreatedAt = now.AddMinutes(-i)
+            }));
+            await db.SaveChangesAsync();
+        }
+
+        var client = CreateClient();
+        var firstPage = await client.GetFromJsonAsync<UrlListPage>("/urls");
+        var secondPage = await client.GetFromJsonAsync<UrlListPage>("/urls?page=2");
+        var pageZero = await client.GetFromJsonAsync<UrlListPage>("/urls?page=0");
+
+        firstPage!.Items.Should().HaveCount(pageSize);
+        firstPage.Page.Should().Be(1);
+        firstPage.TotalCount.Should().Be(pageSize + 1);
+        firstPage.TotalPages.Should().Be(2);
+
+        secondPage!.Items.Should().HaveCount(1);
+        secondPage.Page.Should().Be(2);
+        secondPage.TotalPages.Should().Be(2);
+
+        // A page number below the first is answered with the first page, not a failure.
+        pageZero!.Page.Should().Be(1);
+        pageZero.Items.Should().HaveCount(pageSize);
     }
 
     // --- DELETE /{alias} ---
@@ -348,8 +394,8 @@ public class UrlsControllerIntegrationTests : IClassFixture<WebApplicationFactor
         var response = await client.DeleteAsync("/remove-me");
 
         response.StatusCode.Should().Be(HttpStatusCode.NoContent);
-        var remaining = await client.GetFromJsonAsync<List<UrlListItem>>("/urls");
-        remaining!.Select(static u => u.Alias).Should().Equal("keep");
+        var remaining = await client.GetFromJsonAsync<UrlListPage>("/urls");
+        remaining!.Items.Select(static u => u.Alias).Should().Equal("keep");
         (await client.GetAsync("/keep")).StatusCode.Should().Be(HttpStatusCode.Redirect);
     }
 }

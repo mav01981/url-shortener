@@ -56,11 +56,19 @@ public class UrlShortenerService : IUrlShortenerService
         return entry?.FullUrl;
     }
 
-    public async Task<IEnumerable<UrlListItem>> GetAllAsync(string baseUrl, CancellationToken ct)
+    public async Task<UrlListPage> GetAllAsync(string baseUrl, PageRequest page, CancellationToken ct)
     {
-        return await _db.ShortenedUrls
-            .AsNoTracking()
+        var entries = _db.ShortenedUrls.AsNoTracking();
+
+        var totalCount = await entries.CountAsync(ct);
+
+        var items = await entries
             .OrderByDescending(u => u.CreatedAt)
+            // Id breaks CreatedAt ties, so entries written in the same tick cannot shuffle between
+            // pages — without it, one row could appear on two pages and another on none.
+            .ThenByDescending(u => u.Id)
+            .Skip(page.Skip)
+            .Take(page.PageSize)
             .Select(u => new UrlListItem
             {
                 Alias = u.Alias,
@@ -68,6 +76,14 @@ public class UrlShortenerService : IUrlShortenerService
                 ShortUrl = $"{baseUrl}/{u.Alias}"
             })
             .ToListAsync(ct);
+
+        return new UrlListPage
+        {
+            Items = items,
+            Page = page.Page,
+            PageSize = page.PageSize,
+            TotalCount = totalCount
+        };
     }
 
     public async Task<bool> DeleteAsync(string alias, CancellationToken ct)
