@@ -7,6 +7,10 @@ interface UseUrlShortenerReturn {
   loading: boolean;
   error: string | null;
   lastCreated: ShortenUrlResponse | null;
+  page: number;
+  totalPages: number;
+  totalCount: number;
+  goToPage: (page: number) => void;
   shorten: (fullUrl: string, customAlias?: string) => Promise<void>;
   deleteUrl: (alias: string) => Promise<void>;
   clearLastCreated: () => void;
@@ -14,16 +18,24 @@ interface UseUrlShortenerReturn {
 
 export function useUrlShortener(): UseUrlShortenerReturn {
   const [urls, setUrls] = useState<UrlListItem[]>([]);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(0);
+  const [totalCount, setTotalCount] = useState(0);
+  const [reloadKey, setReloadKey] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastCreated, setLastCreated] = useState<ShortenUrlResponse | null>(null);
 
-  const fetchAll = useCallback(async () => {
+  const loadPage = useCallback(async (pageToLoad: number) => {
     setLoading(true);
     setError(null);
     try {
-      const data = await api.listAll();
+      const data = await api.listAll(pageToLoad);
       setUrls(data.items);
+      setTotalPages(data.totalPages);
+      setTotalCount(data.totalCount);
+      // Deleting the only entry on the last page leaves it empty; show the page before it.
+      setPage(data.items.length === 0 && data.page > 1 ? data.page - 1 : data.page);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load URLs.');
     } finally {
@@ -32,8 +44,11 @@ export function useUrlShortener(): UseUrlShortenerReturn {
   }, []);
 
   useEffect(() => {
-    fetchAll();
-  }, [fetchAll]);
+    loadPage(page);
+    // page selects the slice; reloadKey forces a refetch of the same slice after a write.
+  }, [page, reloadKey, loadPage]);
+
+  const goToPage = useCallback((nextPage: number) => setPage(nextPage), []);
 
   const shorten = useCallback(async (fullUrl: string, customAlias?: string) => {
     setError(null);
@@ -41,18 +56,20 @@ export function useUrlShortener(): UseUrlShortenerReturn {
     try {
       const result = await api.shorten({ fullUrl, customAlias: customAlias || undefined });
       setLastCreated(result);
-      // Refresh the list
-      await fetchAll();
+      // Entries are newest first, so the one just created is on the first page.
+      setPage(1);
+      setReloadKey((key) => key + 1);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to shorten URL.');
     }
-  }, [fetchAll]);
+  }, []);
 
   const deleteUrl = useCallback(async (alias: string) => {
     setError(null);
     try {
       await api.delete(alias);
-      setUrls((prev) => prev.filter((u) => u.alias !== alias));
+      // The API owns the order and the totals, so refetch instead of splicing the list locally.
+      setReloadKey((key) => key + 1);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to delete URL.');
     }
@@ -60,5 +77,17 @@ export function useUrlShortener(): UseUrlShortenerReturn {
 
   const clearLastCreated = useCallback(() => setLastCreated(null), []);
 
-  return { urls, loading, error, lastCreated, shorten, deleteUrl, clearLastCreated };
+  return {
+    urls,
+    loading,
+    error,
+    lastCreated,
+    page,
+    totalPages,
+    totalCount,
+    goToPage,
+    shorten,
+    deleteUrl,
+    clearLastCreated,
+  };
 }

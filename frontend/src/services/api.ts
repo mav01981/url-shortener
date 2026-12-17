@@ -27,8 +27,8 @@ export const api = {
     }).then((r) => handleResponse<ShortenUrlResponse>(r));
   },
 
-  listAll(): Promise<UrlListPage> {
-    return fetch(`${API_BASE}/urls`).then((r) => handleResponse<UrlListPage>(r));
+  listAll(page = 1): Promise<UrlListPage> {
+    return fetch(`${API_BASE}/urls?page=${page}`).then((r) => handleResponse<UrlListPage>(r));
   },
 
   delete(alias: string): Promise<void> {

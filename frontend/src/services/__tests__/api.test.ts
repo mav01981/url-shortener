@@ -51,8 +51,20 @@ describe('api service', () => {
 
     const result = await api.listAll();
 
-    expect(fetch).toHaveBeenCalledWith('/urls');
+    expect(fetch).toHaveBeenCalledWith('/urls?page=1');
     expect(result).toEqual(mockPage);
+  });
+
+  it('listAll requests the page it is given', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ items: [], page: 3, pageSize: 20, totalCount: 0, totalPages: 0 }),
+    } as Response);
+
+    await api.listAll(3);
+
+    expect(fetch).toHaveBeenCalledWith('/urls?page=3');
   });
 
   it('delete sends DELETE to /{alias}', async () => {
