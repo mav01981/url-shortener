@@ -1,4 +1,5 @@
 using FluentAssertions;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using UrlShortener.Api.Data;
 using UrlShortener.Api.Exceptions;
@@ -10,20 +11,37 @@ namespace UrlShortener.Tests;
 
 public class UrlShortenerServiceTests : IDisposable
 {
+    private readonly SqliteConnection _connection;
     private readonly AppDbContext _db;
     private readonly UrlShortenerService _sut;
     private const string BaseUrl = "http://localhost:8080";
 
+    // These tests exercise behaviour, not cancellation, so they pass a token that can never be
+    // cancelled; the tests below that do care pass their own.
+    private static readonly CancellationToken _ct = CancellationToken.None;
+
     public UrlShortenerServiceTests()
     {
+        // SQLite, not the InMemory provider: InMemory cannot translate ExecuteDeleteAsync, which
+        // DeleteAsync uses to remove a row in one statement. SQLite also enforces the unique index
+        // on Alias, so a duplicate that the real database would reject cannot slip through here.
+        _connection = new SqliteConnection("Data Source=:memory:");
+        _connection.Open();
+
         var options = new DbContextOptionsBuilder<AppDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .UseSqlite(_connection)
             .Options;
+
         _db = new AppDbContext(options);
+        _db.Database.EnsureCreated();
         _sut = new UrlShortenerService(_db);
     }
 
-    public void Dispose() => _db.Dispose();
+    public void Dispose()
+    {
+        _db.Dispose();
+        _connection.Dispose();
+    }
 
     // --- ShortenAsync ---
 
@@ -32,7 +50,7 @@ public class UrlShortenerServiceTests : IDisposable
     {
         var request = new ShortenUrlRequest { FullUrl = "https://example.com/very/long/path" };
 
-        var result = await _sut.ShortenAsync(request, BaseUrl);
+        var result = await _sut.ShortenAsync(request, BaseUrl, _ct);
 
         result.ShortUrl.Should().StartWith(BaseUrl + "/");
         result.FullUrl.Should().Be(request.FullUrl);
@@ -48,7 +66,7 @@ public class UrlShortenerServiceTests : IDisposable
             CustomAlias = "my-alias"
         };
 
-        var result = await _sut.ShortenAsync(request, BaseUrl);
+        var result = await _sut.ShortenAsync(request, BaseUrl, _ct);
 
         result.Alias.Should().Be("my-alias");
         result.ShortUrl.Should().Be($"{BaseUrl}/my-alias");
@@ -62,7 +80,7 @@ public class UrlShortenerServiceTests : IDisposable
             FullUrl = "https://example.com",
             CustomAlias = "duplicate"
         };
-        await _sut.ShortenAsync(request, BaseUrl);
+        await _sut.ShortenAsync(request, BaseUrl, _ct);
 
         var secondRequest = new ShortenUrlRequest
         {
@@ -70,7 +88,7 @@ public class UrlShortenerServiceTests : IDisposable
             CustomAlias = "duplicate"
         };
 
-        await _sut.Invoking(s => s.ShortenAsync(secondRequest, BaseUrl))
+        await _sut.Invoking(s => s.ShortenAsync(secondRequest, BaseUrl, _ct))
             .Should().ThrowAsync<AliasAlreadyTakenException>()
             .WithMessage("*duplicate*");
     }
@@ -88,15 +106,15 @@ public class UrlShortenerServiceTests : IDisposable
             CustomAlias = alias
         };
 
-        await _sut.Invoking(s => s.ShortenAsync(request, BaseUrl))
+        await _sut.Invoking(s => s.ShortenAsync(request, BaseUrl, _ct))
             .Should().ThrowAsync<InvalidAliasException>();
     }
 
     [Fact]
     public async Task ShortenAsync_GeneratesUniqueAliasEachTime()
     {
-        var r1 = await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://one.com" }, BaseUrl);
-        var r2 = await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://two.com" }, BaseUrl);
+        var r1 = await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://one.com" }, BaseUrl, _ct);
+        var r2 = await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://two.com" }, BaseUrl, _ct);
 
         r1.Alias.Should().NotBe(r2.Alias);
     }
@@ -105,7 +123,7 @@ public class UrlShortenerServiceTests : IDisposable
     public async Task ShortenAsync_GeneratedAlias_ObeysDocumentedAliasRules()
     {
         // Arrange & Act
-        var result = await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://example.com" }, BaseUrl);
+        var result = await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://example.com" }, BaseUrl, _ct);
 
         // Assert
         result.Alias.Length.Should().BeInRange(2, 64);
@@ -121,9 +139,9 @@ public class UrlShortenerServiceTests : IDisposable
         {
             FullUrl = "https://example.com",
             CustomAlias = "test-alias"
-        }, BaseUrl);
+        }, BaseUrl, _ct);
 
-        var result =  await _sut.GetFullUrlAsync("test-alias");
+        var result =  await _sut.GetFullUrlAsync("test-alias", _ct);
 
         result.Should().Be("https://example.com");
     }
@@ -131,7 +149,7 @@ public class UrlShortenerServiceTests : IDisposable
     [Fact]
     public async Task GetFullUrlAsync_WithUnknownAlias_ReturnsNull()
     {
-        var result = await _sut.GetFullUrlAsync("nonexistent");
+        var result = await _sut.GetFullUrlAsync("nonexistent", _ct);
 
         result.Should().BeNull();
     }
@@ -141,10 +159,10 @@ public class UrlShortenerServiceTests : IDisposable
     [Fact]
     public async Task GetAllAsync_ReturnsAllUrls()
     {
-        await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://one.com", CustomAlias = "one" }, BaseUrl);
-        await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://two.com", CustomAlias = "two" }, BaseUrl);
+        await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://one.com", CustomAlias = "one" }, BaseUrl, _ct);
+        await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://two.com", CustomAlias = "two" }, BaseUrl, _ct);
 
-        var results = (await _sut.GetAllAsync(BaseUrl)).ToList();
+        var results = (await _sut.GetAllAsync(BaseUrl, _ct)).ToList();
 
         results.Should().HaveCount(2);
         results.Should().Contain(r => r.Alias == "one");
@@ -154,9 +172,9 @@ public class UrlShortenerServiceTests : IDisposable
     [Fact]
     public async Task GetAllAsync_EachItemHasCorrectShortUrl()
     {
-        await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://example.com", CustomAlias = "abc" }, BaseUrl);
+        await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://example.com", CustomAlias = "abc" }, BaseUrl, _ct);
 
-        var results = (await _sut.GetAllAsync(BaseUrl)).ToList();
+        var results = (await _sut.GetAllAsync(BaseUrl, _ct)).ToList();
 
         results.Single().ShortUrl.Should().Be($"{BaseUrl}/abc");
     }
@@ -164,7 +182,7 @@ public class UrlShortenerServiceTests : IDisposable
     [Fact]
     public async Task GetAllAsync_WhenEmpty_ReturnsEmptyList()
     {
-        var results = await _sut.GetAllAsync(BaseUrl);
+        var results = await _sut.GetAllAsync(BaseUrl, _ct);
 
         results.Should().BeEmpty();
     }
@@ -174,10 +192,10 @@ public class UrlShortenerServiceTests : IDisposable
     [Fact]
     public async Task DeleteAsync_WithExistingAlias_ReturnsTrueAndRemovesEntry()
     {
-        await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://example.com", CustomAlias = "to-delete" }, BaseUrl);
+        await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://example.com", CustomAlias = "to-delete" }, BaseUrl, _ct);
 
-        var deleted = await _sut.DeleteAsync("to-delete");
-        var afterDelete = await _sut.GetFullUrlAsync("to-delete");
+        var deleted = await _sut.DeleteAsync("to-delete", _ct);
+        var afterDelete = await _sut.GetFullUrlAsync("to-delete", _ct);
 
         deleted.Should().BeTrue();
         afterDelete.Should().BeNull();
@@ -186,8 +204,93 @@ public class UrlShortenerServiceTests : IDisposable
     [Fact]
     public async Task DeleteAsync_WithUnknownAlias_ReturnsFalse()
     {
-        var result = await _sut.DeleteAsync("ghost");
+        var result = await _sut.DeleteAsync("ghost", _ct);
 
         result.Should().BeFalse();
+    }
+
+    // The three alias paths must agree on what an alias is: a padded alias is stored trimmed, so a
+    // padded lookup has to find it. These used to diverge — ShortenAsync trimmed, lookups didn't.
+
+    [Fact]
+    public async Task ShortenAsync_WithPaddedAlias_StoresTheNormalisedAlias()
+    {
+        var result = await _sut.ShortenAsync(
+            new ShortenUrlRequest { FullUrl = "https://example.com", CustomAlias = "  padded  " },
+            BaseUrl, _ct);
+
+        result.Alias.Should().Be("padded");
+        result.ShortUrl.Should().Be($"{BaseUrl}/padded");
+    }
+
+    [Fact]
+    public async Task GetFullUrlAsync_WithPaddedAlias_FindsTheNormalisedEntry()
+    {
+        await _sut.ShortenAsync(
+            new ShortenUrlRequest { FullUrl = "https://example.com", CustomAlias = "padded" },
+            BaseUrl, _ct);
+
+        var result = await _sut.GetFullUrlAsync("  padded  ", _ct);
+
+        result.Should().Be("https://example.com");
+    }
+
+    [Fact]
+    public async Task DeleteAsync_WithPaddedAlias_DeletesTheNormalisedEntry()
+    {
+        await _sut.ShortenAsync(
+            new ShortenUrlRequest { FullUrl = "https://example.com", CustomAlias = "padded" },
+            BaseUrl, _ct);
+
+        var deleted = await _sut.DeleteAsync("  padded  ", _ct);
+
+        deleted.Should().BeTrue();
+    }
+
+    // Seeded with a neighbouring alias so a predicate that is loosened to StartsWith or Contains, or
+    // dropped altogether, deletes a row it shouldn't and fails here.
+    [Fact]
+    public async Task DeleteAsync_RemovesOnlyTheNamedAlias()
+    {
+        await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://keep.com", CustomAlias = "keep" }, BaseUrl, _ct);
+        await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://remove.com", CustomAlias = "remove-me" }, BaseUrl, _ct);
+        await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://also-keep.com", CustomAlias = "remove-me-too" }, BaseUrl, _ct);
+
+        var deleted = await _sut.DeleteAsync("remove-me", _ct);
+
+        deleted.Should().BeTrue();
+        (await _sut.GetFullUrlAsync("remove-me", _ct)).Should().BeNull();
+        (await _sut.GetFullUrlAsync("keep", _ct)).Should().Be("https://keep.com");
+        (await _sut.GetFullUrlAsync("remove-me-too", _ct)).Should().Be("https://also-keep.com");
+    }
+
+    // --- Cancellation ---
+
+    [Fact]
+    public async Task DeleteAsync_WithCancelledToken_ThrowsAndLeavesTheEntryInPlace()
+    {
+        await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://example.com", CustomAlias = "kept" }, BaseUrl, _ct);
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+
+        await _sut.Invoking(s => s.DeleteAsync("kept", cancelled.Token))
+            .Should().ThrowAsync<OperationCanceledException>();
+
+        (await _sut.GetFullUrlAsync("kept", _ct)).Should().Be("https://example.com");
+    }
+
+    [Fact]
+    public async Task ShortenAsync_WithCancelledToken_ThrowsAndStoresNothing()
+    {
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+
+        await _sut.Invoking(s => s.ShortenAsync(
+                new ShortenUrlRequest { FullUrl = "https://example.com", CustomAlias = "never" },
+                BaseUrl,
+                cancelled.Token))
+            .Should().ThrowAsync<OperationCanceledException>();
+
+        (await _sut.GetFullUrlAsync("never", _ct)).Should().BeNull();
     }
 }

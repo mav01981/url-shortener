@@ -48,15 +48,6 @@ public class UrlsControllerIntegrationTests : IClassFixture<WebApplicationFactor
     private HttpClient CreateClient() => _factory.CreateClient(
         new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
 
-    // Arranges a record that already exists in the database, so a test can exercise the
-    // duplicate-alias path without depending on a preceding POST having succeeded.
-    private async Task SeedExistingUrlAsync(string alias, string fullUrl)
-    {
-        using var scope = _factory.Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        db.ShortenedUrls.Add(new ShortenedUrl { Alias = alias, FullUrl = fullUrl });
-        await db.SaveChangesAsync();
-    }
 
     // --- POST /shorten ---
 
@@ -100,10 +91,49 @@ public class UrlsControllerIntegrationTests : IClassFixture<WebApplicationFactor
     }
 
     [Fact]
+    public async Task Post_Shorten_ResponseMatchesTheContractShape()
+    {
+        var client = CreateClient();
+
+        var response = await client.PostAsJsonAsync("/shorten",
+            new { fullUrl = "https://example.com/very/long/path", customAlias = "my-alias" });
+
+        response.StatusCode.Should().Be(HttpStatusCode.Created);
+
+        // Read the raw JSON rather than deserialising into ShortenUrlResponse: web defaults are
+        // case-insensitive and ignore unknown members, so the DTO cannot tell a renamed or leaked
+        // field from a correct one. BeEquivalentTo fails on either, since it pins the set exactly.
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        body.RootElement.EnumerateObject().Select(static p => p.Name)
+            .Should().BeEquivalentTo("alias", "fullUrl", "shortUrl");
+
+        // GetProperty is case-sensitive, so these also pin the contract's camelCase spelling.
+        body.RootElement.GetProperty("alias").GetString().Should().Be("my-alias");
+        body.RootElement.GetProperty("fullUrl").GetString().Should().Be("https://example.com/very/long/path");
+        body.RootElement.GetProperty("shortUrl").GetString().Should().Be("http://localhost/my-alias");
+    }
+
+    [Fact]
+    public async Task Post_Shorten_PaddedCustomAlias_EchoesTheTrimmedAlias()
+    {
+        var client = CreateClient();
+
+        var response = await client.PostAsJsonAsync("/shorten",
+            new { fullUrl = "https://example.com", customAlias = "  padded  " });
+
+        response.StatusCode.Should().Be(HttpStatusCode.Created);
+
+        var body = await response.Content.ReadFromJsonAsync<ShortenUrlResponse>();
+        body!.Alias.Should().Be("padded");
+        response.Headers.Location!.ToString().Should().Be("/padded");
+    }
+
+    [Fact]
     public async Task Post_Shorten_DuplicateAlias_Returns400()
     {
         var client = CreateClient();
-        await SeedExistingUrlAsync("clash", "https://existing.com");
+
+        await client.PostAsJsonAsync("/shorten", new { fullUrl = "https://a.com", customAlias = "clash" });
 
         var response = await client.PostAsJsonAsync("/shorten", new { fullUrl = "https://b.com", customAlias = "clash" });
 
@@ -218,6 +248,61 @@ public class UrlsControllerIntegrationTests : IClassFixture<WebApplicationFactor
         body.Should().Contain(u => u.Alias == "list-two");
     }
 
+    [Fact]
+    public async Task Get_Urls_ReturnsEntriesNewestFirst()
+    {
+        // Seeded through the database rather than POSTed: CreatedAt is stamped with DateTime.UtcNow,
+        var now = DateTime.UtcNow;
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.ShortenedUrls.AddRange(
+                new ShortenedUrl { Alias = "middle", FullUrl = "https://middle.com", CreatedAt = now.AddMinutes(-30) },
+                new ShortenedUrl { Alias = "newest", FullUrl = "https://newest.com", CreatedAt = now },
+                new ShortenedUrl { Alias = "oldest", FullUrl = "https://oldest.com", CreatedAt = now.AddMinutes(-60) });
+            await db.SaveChangesAsync();
+        }
+
+        var client = CreateClient();
+        var response = await client.GetAsync("/urls");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await response.Content.ReadFromJsonAsync<List<UrlListItem>>();
+        body!.Select(static u => u.Alias).Should().Equal("newest", "middle", "oldest");
+    }
+
+    [Fact]
+    public async Task Get_Urls_ItemMatchesTheContractShape()
+    {
+        var client = CreateClient();
+        await client.PostAsJsonAsync("/shorten", new { fullUrl = "https://example.com", customAlias = "shape" });
+
+        var response = await client.GetAsync("/urls");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // Same reasoning as the POST shape test: assert the raw JSON, not a deserialised DTO.
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var item = body.RootElement.EnumerateArray().Single();
+        item.EnumerateObject().Select(static p => p.Name)
+            .Should().BeEquivalentTo("alias", "fullUrl", "shortUrl");
+        item.GetProperty("alias").GetString().Should().Be("shape");
+        item.GetProperty("shortUrl").GetString().Should().Be("http://localhost/shape");
+    }
+
+    [Fact]
+    public async Task Get_Urls_WhenNoneExist_ReturnsEmptyArray()
+    {
+        var client = CreateClient();
+
+        var response = await client.GetAsync("/urls");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        body.RootElement.ValueKind.Should().Be(JsonValueKind.Array);
+        body.RootElement.GetArrayLength().Should().Be(0);
+    }
+
     // --- DELETE /{alias} ---
 
     [Fact]
@@ -251,5 +336,20 @@ public class UrlsControllerIntegrationTests : IClassFixture<WebApplicationFactor
         var response = await client.DeleteAsync("/nobody");
 
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task Delete_Alias_LeavesOtherAliasesInPlace()
+    {
+        var client = CreateClient();
+        await client.PostAsJsonAsync("/shorten", new { fullUrl = "https://remove.com", customAlias = "remove-me" });
+        await client.PostAsJsonAsync("/shorten", new { fullUrl = "https://keep.com", customAlias = "keep" });
+
+        var response = await client.DeleteAsync("/remove-me");
+
+        response.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        var remaining = await client.GetFromJsonAsync<List<UrlListItem>>("/urls");
+        remaining!.Select(static u => u.Alias).Should().Equal("keep");
+        (await client.GetAsync("/keep")).StatusCode.Should().Be(HttpStatusCode.Redirect);
     }
 }

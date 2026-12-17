@@ -20,9 +20,9 @@ public class UrlsController : ControllerBase
     [HttpPost("shorten")]
     [ProducesResponseType(typeof(ShortenUrlResponse), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> Shorten([FromBody] ShortenUrlRequest request)
+    public async Task<IActionResult> Shorten([FromBody] ShortenUrlRequest request, CancellationToken ct)
     {
-        var shortened = await _service.ShortenAsync(request, GetBaseUrl());
+        var shortened = await _service.ShortenAsync(request, GetBaseUrl(), ct);
 
         return Created($"/{shortened.Alias}", shortened);
     }
@@ -30,10 +30,10 @@ public class UrlsController : ControllerBase
     // GET /urls
     [HttpGet("urls")]
     [ProducesResponseType(typeof(IEnumerable<UrlListItem>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetAll()
+    public async Task<IActionResult> GetAll(CancellationToken ct)
     {
         var baseUrl = GetBaseUrl();
-        var urls = await _service.GetAllAsync(baseUrl);
+        var urls = await _service.GetAllAsync(baseUrl, ct);
         return Ok(urls);
     }
 
@@ -41,9 +41,9 @@ public class UrlsController : ControllerBase
     [HttpGet("{alias}")]
     [ProducesResponseType(StatusCodes.Status302Found)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> RedirectToUrl(string alias)
+    public async Task<IActionResult> RedirectToUrl(string alias, CancellationToken ct)
     {
-        var fullUrl = await _service.GetFullUrlAsync(alias);
+        var fullUrl = await _service.GetFullUrlAsync(alias, ct);
         if (fullUrl is null)
             return NotFound(new { error = $"No URL found for alias '{alias}'." });
 
@@ -54,11 +54,14 @@ public class UrlsController : ControllerBase
     [HttpDelete("{alias}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> Delete(string alias)
+    public async Task<IActionResult> Delete(string alias, CancellationToken ct)
     {
-        var deleted = await _service.DeleteAsync(alias);
+        var deleted = await _service.DeleteAsync(alias, ct);
+        
         if (!deleted)
+        {
             return NotFound(new { error = $"No URL found for alias '{alias}'." });
+        }
 
         return NoContent();
     }
