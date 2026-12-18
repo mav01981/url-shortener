@@ -1,7 +1,9 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using UrlShortener.Api.Data;
+using UrlShortener.Api.Extensions;
 using UrlShortener.Api.Middleware;
+using UrlShortener.Api.Models;
 using UrlShortener.Api.Options;
 using UrlShortener.Api.Services;
 
@@ -19,7 +21,7 @@ builder.Services.AddControllers()
                 .FirstOrDefault(static msg => !string.IsNullOrWhiteSpace(msg))
                 ?? "Invalid request.";
 
-            return new BadRequestObjectResult(new { error = message });
+            return new BadRequestObjectResult(new ErrorResponse(message));
         };
     });
 builder.Services.AddEndpointsApiExplorer();
@@ -42,36 +44,8 @@ builder.Services.AddOptions<PagingOptions>()
     .Validate(o => o.PageSize > 0, "Paging:PageSize must be greater than zero.")
     .ValidateOnStart();
 
-// Host filtering: the short URL is built from the request Host header, so only listed host
-// names are trusted. Fail startup when none are configured, and never allow a wildcard.
-var allowedHosts = (builder.Configuration["AllowedHosts"] ?? string.Empty)
-    .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-if (allowedHosts.Length == 0)
-    throw new InvalidOperationException("AllowedHosts must configure at least one host.");
-
-if (allowedHosts.Contains("*", StringComparer.Ordinal))
-    throw new InvalidOperationException("AllowedHosts must not contain a wildcard '*'.");
-
-// CORS – allow the React dev server and any configured frontend origin.
-// Fail startup when no origins are configured, and never allow a wildcard.
-var allowedOrigins = builder.Configuration.GetSection("AllowedOrigins").Get<string[]>()
-    ?.Where(static origin => !string.IsNullOrWhiteSpace(origin))
-    .ToArray();
-
-if (allowedOrigins is null || allowedOrigins.Length == 0)
-    throw new InvalidOperationException("AllowedOrigins must configure at least one origin.");
-
-if (allowedOrigins.Contains("*", StringComparer.Ordinal))
-    throw new InvalidOperationException("AllowedOrigins must not contain a wildcard '*'.");
-
-builder.Services.AddCors(options =>
-{
-    options.AddPolicy("FrontendPolicy", policy =>
-        policy.WithOrigins(allowedOrigins)
-              .AllowAnyMethod()
-              .AllowAnyHeader());
-});
+builder.Services.AddAllowedHosts(builder.Configuration);
+builder.Services.AddFrontendCors(builder.Configuration);
 
 var app = builder.Build();
 

@@ -103,7 +103,7 @@ cd frontend && npm run build   # type-check (tsc) + production bundle
 }
 ```
 
-**400 Bad Request** when `fullUrl` is missing or not a valid `http`/`https` URL, the alias is malformed or reserved, or the alias is already taken.
+**400 Bad Request** when `fullUrl` is missing, not a valid `http`/`https` URL, or longer than 2048 characters (before or after encoding), the alias is malformed or reserved, or the alias is already taken. A URL that is too long returns `{ "error": "fullUrl must not exceed 2048 characters." }`.
 
 ### `GET /urls`
 
@@ -158,6 +158,8 @@ Unexpected failures return `500`; rejected input returns `400`. Both use the sam
 
 Any setting can be overridden by environment variables using ASP.NET Core's `__` convention, e.g. `Paging__PageSize=10`.
 
+`AllowedHosts` and `AllowedOrigins` are read and checked at startup by extension methods in `Extensions/ConfigurationExtensions.cs`. A missing list or a `*` stops the app from starting.
+
 ---
 
 ## Design notes
@@ -166,14 +168,16 @@ Any setting can be overridden by environment variables using ASP.NET Core's `__`
 
 **Aliases** — 2–64 characters, ASCII letters/digits/hyphens only. Custom aliases are trimmed and folded to lowercase, then validated in one place, an `Alias` value object that also owns random generation (7 characters, lowercase + digits), so writing, reading and deleting all agree on what an alias is. The names `urls`, `shorten` and `swagger` are reserved and rejected with `400`. Generated aliases rely on the database's unique index: a rare collision returns `400` as an alias already taken.
 
+**Full URLs** — `fullUrl` is parsed once when the link is created and stored in its canonical ASCII form: path and query are percent-encoded, the host is converted to punycode, and an empty path becomes `/` (so `https://example.com` is stored as `https://example.com/`). The response and the list return the stored value. This keeps the `Location` header valid, because HTTP headers cannot carry raw non-ASCII characters. The URL must be at most 2048 characters, matching the `ShortenedUrl.FullUrl` column. SQLite does not enforce column lengths, so the limit is checked in two places: the request DTO (`[MaxLength]` and `HttpUrl.IsValid`) and `HttpUrl.Normalize`. The check uses the stored form too, because percent-encoding can make it longer than the input (for example, each `é` becomes `%C3%A9`).
+
 **Paging and ordering** — `GET /urls` pages in the database with `Skip`/`Take`, ordered by `CreatedAt` descending with `Id` as a tiebreaker so entries cannot shuffle between pages when timestamps collide.
 
 **Delete** — a single `ExecuteDelete` statement rather than read-then-remove, so two concurrent deletes cannot both load the row and then fight over it; the loser deletes zero rows and gets a 404 instead of a 500.
 
-**Cancellation** — every API and service method takes a `CancellationToken`, bound to `RequestAborted` by MVC, so work stops when the client disconnects. The SQLite provider does not observe the token for `ExecuteDelete`, so that path checks it explicitly.
+**Cancellation** — every API and service method takes a `CancellationToken`, bound to `RequestAborted` by MVC, so work stops when the client disconnects. `DeleteAsync` passes the token to `ExecuteDeleteAsync`. It has no separate pre-check, and there is no test for a cancelled delete.
 
-**Error handling** — expected failures (invalid alias, alias taken) are typed domain exceptions; `GlobalExceptionMiddleware` maps them to `400` with an `{ "error": ... }` body and logs them at information level. Anything else becomes a logged `500`.
+**Error handling** — every error body comes from one `ErrorResponse` record, `{ "error": "..." }`. Model validation in `Program.cs` and the `NotFound` results in the controller return it directly. Expected failures (invalid alias, alias taken) are typed domain exceptions; `GlobalExceptionMiddleware` maps them to `400` with the same record and logs them at information level. Anything else becomes a logged `500`.
 
 **Front end** — a single `useUrlShortener` hook owns state and API interaction; components (`UrlTable`, `Pagination`, `ShortenForm`, `ResultBanner`) are presentational. Deleting refetches the current page rather than splicing locally, and stepping back a page when the last one empties.
 
-**Testing** — the API is covered by service-level tests and integration tests through `WebApplicationFactory` against in-memory SQLite (real provider, real HTTP pipeline). The front end has component, hook and API-client tests.
+**Testing** — the API is covered by service-level tests and integration tests through `WebApplicationFactory` against in-memory SQLite (real provider, real HTTP pipeline). Each integration test gets a fresh factory and database; the factory owns the SQLite connection and disposes it with the test. The front end has component, hook and API-client tests.

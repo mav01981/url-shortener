@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using FluentAssertions;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -14,38 +15,43 @@ using Xunit;
 
 namespace UrlShortener.Tests;
 
-public class UrlsControllerIntegrationTests : IClassFixture<WebApplicationFactory<Program>>
+public sealed class UrlsControllerIntegrationTestsFactory : WebApplicationFactory<Program>
 {
-    private readonly WebApplicationFactory<Program> _factory;
+    private SqliteConnection? _connection;
 
-    public UrlsControllerIntegrationTests(WebApplicationFactory<Program> factory)
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
-        _factory = factory.WithWebHostBuilder(builder =>
+        builder.ConfigureServices(services =>
         {
-            builder.ConfigureServices(services =>
-            {
-                var descriptor = services.SingleOrDefault(
-                    d => d.ServiceType == typeof(DbContextOptions<AppDbContext>));
-                if (descriptor != null)
-                    services.Remove(descriptor);
+            var descriptor = services.SingleOrDefault(
+                d => d.ServiceType == typeof(DbContextOptions<AppDbContext>));
+            if (descriptor != null)
+                services.Remove(descriptor);
 
-                var connection = new SqliteConnection("Data Source=:memory:");
-                connection.Open();
+            // Kept open for the lifetime of the factory: an in-memory SQLite database
+            // disappears when its last connection closes.
+            _connection = new SqliteConnection("Data Source=:memory:");
+            _connection.Open();
 
-                services.AddSingleton(connection);
-                services.AddDbContext<AppDbContext>((sp, options) =>
-                {
-                    var sqliteConnection = sp.GetRequiredService<SqliteConnection>();
-                    options.UseSqlite(sqliteConnection);
-                });
-
-                var serviceProvider = services.BuildServiceProvider();
-                using var scope = serviceProvider.CreateScope();
-                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-                db.Database.EnsureCreated();
-            });
+            services.AddSingleton(_connection);
+            services.AddDbContext<AppDbContext>((sp, options) =>
+                options.UseSqlite(sp.GetRequiredService<SqliteConnection>()));
         });
     }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (disposing)
+            _connection?.Dispose();
+    }
+}
+
+public class UrlsControllerIntegrationTests : IDisposable
+{
+    private readonly UrlsControllerIntegrationTestsFactory _factory = new();
+
+    public void Dispose() => _factory.Dispose();
 
     private HttpClient CreateClient() => _factory.CreateClient(
         new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
@@ -272,6 +278,55 @@ public class UrlsControllerIntegrationTests : IClassFixture<WebApplicationFactor
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         body.RootElement.GetProperty("error").GetString().Should().Be("fullUrl must be a valid URL.");
+    }
+
+    [Fact]
+    public async Task Post_Shorten_UrlLongerThanMaxLength_Returns400WithTooLongMessage()
+    {
+        var client = CreateClient();
+
+        var response = await client.PostAsJsonAsync("/shorten",
+            new { fullUrl = "https://example.com/" + new string('a', 2100) });
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        body.RootElement.GetProperty("error").GetString()
+            .Should().Be("fullUrl must not exceed 2048 characters.");
+    }
+
+    [Fact]
+    public async Task Post_Shorten_UrlThatGrowsPastMaxLengthWhenEncoded_Returns400WithTooLongMessage()
+    {
+        var client = CreateClient();
+        // 2000 raw characters, but each 'é' becomes %C3%A9 (6 characters) in the stored form.
+        var fullUrl = "https://example.com/" + new string('é', 1000);
+        fullUrl.Length.Should().BeLessThan(HttpUrl.MaxLength);
+
+        var response = await client.PostAsJsonAsync("/shorten", new { fullUrl });
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        body.RootElement.GetProperty("error").GetString()
+            .Should().Be("fullUrl must not exceed 2048 characters.");
+    }
+
+    [Fact]
+    public async Task Post_Shorten_NonAsciiUrl_IsStoredEncodedAndRedirects()
+    {
+        var client = CreateClient();
+
+        var response = await client.PostAsJsonAsync("/shorten",
+            new { fullUrl = "https://münchen.example/café", customAlias = "cafe" });
+
+        response.StatusCode.Should().Be(HttpStatusCode.Created);
+        var body = await response.Content.ReadFromJsonAsync<ShortenUrlResponse>();
+        body!.FullUrl.Should().Be("https://xn--mnchen-3ya.example/caf%C3%A9");
+
+        var redirect = await client.GetAsync("/cafe");
+        redirect.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        // OriginalString keeps the wire form; ToString() decodes the escape back to Unicode.
+        redirect.Headers.Location!.OriginalString
+            .Should().Be("https://xn--mnchen-3ya.example/caf%C3%A9");
     }
 
     // --- GET /{alias} (redirect) ---

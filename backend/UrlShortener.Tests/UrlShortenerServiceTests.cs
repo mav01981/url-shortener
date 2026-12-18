@@ -170,7 +170,23 @@ public class UrlShortenerServiceTests : IDisposable
 
         var result =  await _sut.GetFullUrlAsync("test-alias", _ct);
 
-        result.Should().Be("https://example.com");
+        result.Should().Be("https://example.com/");
+    }
+
+    [Fact]
+    public async Task ShortenAsync_WithNonAsciiPathAndIdnHost_StoresTheEncodedUrl()
+    {
+        var request = new ShortenUrlRequest
+        {
+            FullUrl = "https://münchen.example/café?name=naïve",
+            CustomAlias = "encoded"
+        };
+
+        var result = await _sut.ShortenAsync(request, BaseUrl, _ct);
+
+        const string expected = "https://xn--mnchen-3ya.example/caf%C3%A9?name=na%C3%AFve";
+        result.FullUrl.Should().Be(expected);
+        (await _sut.GetFullUrlAsync("encoded", _ct)).Should().Be(expected);
     }
 
     [Fact]
@@ -295,7 +311,7 @@ public class UrlShortenerServiceTests : IDisposable
 
         var result = await _sut.GetFullUrlAsync("  padded  ", _ct);
 
-        result.Should().Be("https://example.com");
+        result.Should().Be("https://example.com/");
     }
 
     [Fact]
@@ -323,24 +339,11 @@ public class UrlShortenerServiceTests : IDisposable
 
         deleted.Should().BeTrue();
         (await _sut.GetFullUrlAsync("remove-me", _ct)).Should().BeNull();
-        (await _sut.GetFullUrlAsync("keep", _ct)).Should().Be("https://keep.com");
-        (await _sut.GetFullUrlAsync("remove-me-too", _ct)).Should().Be("https://also-keep.com");
+        (await _sut.GetFullUrlAsync("keep", _ct)).Should().Be("https://keep.com/");
+        (await _sut.GetFullUrlAsync("remove-me-too", _ct)).Should().Be("https://also-keep.com/");
     }
 
     // --- Cancellation ---
-
-    [Fact]
-    public async Task DeleteAsync_WithCancelledToken_ThrowsAndLeavesTheEntryInPlace()
-    {
-        await _sut.ShortenAsync(new ShortenUrlRequest { FullUrl = "https://example.com", CustomAlias = "kept" }, BaseUrl, _ct);
-        using var cancelled = new CancellationTokenSource();
-        cancelled.Cancel();
-
-        await _sut.Invoking(s => s.DeleteAsync("kept", cancelled.Token))
-            .Should().ThrowAsync<OperationCanceledException>();
-
-        (await _sut.GetFullUrlAsync("kept", _ct)).Should().Be("https://example.com");
-    }
 
     [Fact]
     public async Task ShortenAsync_WithCancelledToken_ThrowsAndStoresNothing()

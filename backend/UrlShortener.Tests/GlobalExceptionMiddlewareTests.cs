@@ -65,6 +65,46 @@ public class GlobalExceptionMiddlewareTests
         json.RootElement.GetProperty("error").GetString().Should().Be("The alias is reserved.");
     }
 
+    [Fact]
+    public async Task InvokeAsync_WhenUnhandledException_Returns500WithGenericErrorEnvelope()
+    {
+        const string secret = "connection string: Data Source=/data/urlshortener.db";
+        var sut = new GlobalExceptionMiddleware(
+            _ => throw new InvalidOperationException(secret),
+            NullLogger<GlobalExceptionMiddleware>.Instance);
+        var context = new DefaultHttpContext();
+        var body = new MemoryStream();
+        context.Response.Body = body;
+
+        await sut.InvokeAsync(context);
+
+        context.Response.StatusCode.Should().Be(StatusCodes.Status500InternalServerError);
+        context.Response.ContentType.Should().Be("application/json");
+        body.Position = 0;
+        var text = await new StreamReader(body).ReadToEndAsync();
+        using var json = System.Text.Json.JsonDocument.Parse(text);
+        json.RootElement.GetProperty("error").GetString()
+            .Should().Be("An unexpected error occurred. Please try again later.");
+        // The exception detail goes to the log, never to the client.
+        text.Should().NotContain(secret);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WhenCancellationButClientStillConnected_Returns500()
+    {
+        // The `when (RequestAborted.IsCancellationRequested)` filter must not swallow a
+        // cancellation that came from somewhere else, such as a timeout or a bug.
+        var sut = new GlobalExceptionMiddleware(
+            _ => throw new OperationCanceledException("internal timeout"),
+            NullLogger<GlobalExceptionMiddleware>.Instance);
+        var context = new DefaultHttpContext();   // RequestAborted is not cancelled
+        context.Response.Body = new MemoryStream();
+
+        await sut.InvokeAsync(context);
+
+        context.Response.StatusCode.Should().Be(StatusCodes.Status500InternalServerError);
+    }
+
     private sealed class StartedResponseFeature : IHttpResponseFeature
     {
         public int StatusCode { get; set; } = StatusCodes.Status200OK;

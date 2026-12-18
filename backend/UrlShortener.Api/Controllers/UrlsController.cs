@@ -55,7 +55,7 @@ public class UrlsController : ControllerBase
         if (fullUrl is null)
         {
             _logger.LogAliasNotFound(alias, "redirect");
-            return NotFound(new { error = $"No URL found for alias '{alias}'." });
+            return NotFound(new ErrorResponse($"No URL found for alias '{alias}'."));
         }
 
         _logger.LogRedirected(alias);
@@ -73,7 +73,7 @@ public class UrlsController : ControllerBase
         if (!deleted)
         {
             _logger.LogAliasNotFound(alias, "delete");
-            return NotFound(new { error = $"No URL found for alias '{alias}'." });
+            return NotFound(new ErrorResponse($"No URL found for alias '{alias}'."));
         }
 
         _logger.LogAliasDeleted(alias);

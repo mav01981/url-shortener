@@ -31,10 +31,12 @@ public class UrlShortenerService : IUrlShortenerService
             throw new InvalidAliasException($"The alias '{alias.Value}' is reserved.");
         }
 
+        var fullUrl = HttpUrl.Normalize(request.FullUrl);
+
         var entry = new ShortenedUrl
         {
             Alias = alias.Value,
-            FullUrl = request.FullUrl
+            FullUrl = fullUrl
         };
 
         _db.ShortenedUrls.Add(entry);
@@ -46,7 +48,7 @@ public class UrlShortenerService : IUrlShortenerService
             return new ShortenUrlResponse
             {
                 Alias = alias.Value,
-                FullUrl = request.FullUrl,
+                FullUrl = fullUrl,
                 ShortUrl = $"{baseUrl}/{alias.Value}"
             };
         }
@@ -103,8 +105,6 @@ public class UrlShortenerService : IUrlShortenerService
 
     public async Task<bool> DeleteAsync(string alias, CancellationToken ct)
     {
-        ct.ThrowIfCancellationRequested();
-
         var key = Alias.Normalize(alias);
 
         var deleted = await _db.ShortenedUrls

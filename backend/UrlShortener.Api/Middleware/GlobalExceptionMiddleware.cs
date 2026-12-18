@@ -1,5 +1,6 @@
 using System.Text.Json;
 using UrlShortener.Api.Exceptions;
+using UrlShortener.Api.Models;
 
 namespace UrlShortener.Api.Middleware;
 
@@ -50,6 +51,6 @@ public class GlobalExceptionMiddleware
         context.Response.ContentType = "application/json";
         context.Response.StatusCode = statusCode;
 
-        await context.Response.WriteAsync(JsonSerializer.Serialize(new { error = message }));
+        await context.Response.WriteAsync(JsonSerializer.Serialize(new ErrorResponse(message)));
     }
 }
