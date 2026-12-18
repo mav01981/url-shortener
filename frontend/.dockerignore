@@ -1,0 +1,6 @@
+# Keep the build context small and, more importantly, keep the host's node_modules out of
+# the image: it carries Windows binaries that would overwrite the Linux install and break
+# `npm run build` (rollup/esbuild native modules).
+node_modules/
+dist/
+*.log

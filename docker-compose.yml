@@ -1,0 +1,35 @@
+# Builds the API and the frontend and wires them together.
+
+services:
+  api:
+    build:
+      context: ./backend
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      # appsettings.json is baked into the image at build time, so changing Paging:PageSize on
+      # disk needs the env var (read at start) or a rebuild: PAGING_PAGE_SIZE=2 docker compose up -d
+      Paging__PageSize: ${PAGING_PAGE_SIZE:-5}
+      # The public host name the API is reached at; links are built from the Host header.
+      AllowedHosts: ${ALLOWED_HOSTS:-localhost;127.0.0.1}
+    volumes:
+      - db-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/urls"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./frontend
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "3000:80" # the app: http://localhost:3000
+    restart: unless-stopped
+
+# The SQLite database. Survives `docker compose down`; `docker compose down -v` deletes it.
+volumes:
+  db-data:

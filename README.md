@@ -1,113 +1,179 @@
-## Coding Assessment Tasks
-
-### Intro
-This is a URL shortener that has been created by a junior engineer. Your task is to review the solution, check that it works and find any errors they may have made as well as complete the fixes and TODOs listed below.
-
-This solution has been pre-seeded with data in the database already.
-
-Note that these are not necessarily in the order you will need to address them.
-
-### Fixes
-
-- **Fix Delete Behaviour:** The client has reported strange behaviour whenc clicking on delete on a URL, investigate and fix the issue
-- **Generate Alias:** Implement the ```generateAlias``` function
-- **UI Implementation:** Build out the UI to display the URLs on the main page
-
-### TODO
-
-- Add paging for for the retrieval of the URLs
-- Sort URLs by their creation date
-- Create the Docker commands to run the solution
-- Replace this ReadMe with an appropriate one
-
----
-
-
 # Snip – URL Shortener
 
-A full-stack URL shortener built with **C# / ASP.NET Core 8** (backend) and **React + TypeScript** (frontend), containerised with Docker.
+A full-stack URL shortener: **ASP.NET Core 8** + **EF Core / SQLite** on the back end, **React 18 + TypeScript (Vite)** on the front end, served together through **Nginx** and orchestrated with **Docker Compose**.
 
 ---
 
-## Architecture
+## Project structure
 
 ```
-frontend/      React + TypeScript (Vite)
 backend/
-  UrlShortener.Api/      ASP.NET Core 8 Web API + SQLite (EF Core)
-  UrlShortener.Tests/    xUnit unit + integration tests
-docker-compose.yml       Orchestrates both services
+  UrlShortener.Api/       ASP.NET Core Web API (controllers, service, EF Core SQLite)
+  UrlShortener.Tests/     xUnit unit + integration tests
+  Dockerfile              build → test → publish, runs as a non-root user
+frontend/
+  src/                    React app (components, hook, API client, types)
+  nginx.conf              serves the SPA and proxies API routes to the API
+  Dockerfile              Vite build → Nginx runtime
+docker-compose.yml        api + web, with a named volume for the database
 ```
 
-The frontend proxies API calls through Nginx in production, so there are no CORS concerns once containerised. In development, Vite's dev server proxies to the local API.
+**Request flow (Docker):** browser → `web` (Nginx on :80) → static SPA, with `/shorten`, `/urls` and `/{alias}` proxied to `api:8080` over the compose network. The browser therefore only ever talks to one origin, so CORS is not involved.
 
 ---
 
-## API reference
+## Running it
 
-The API matches the provided `openapi.yaml` contract exactly.
+### Docker (recommended)
+
+Requires Docker with Compose v2.
+
+```bash
+docker compose up --build      # http://localhost:3000
+docker compose down            # stop; keeps the database volume
+docker compose down -v         # stop and delete the database
+```
+
+Only the frontend is published (`:3000`). The API is reachable from the host solely through the Nginx proxy, which is also how the app calls it.
+
+The page size can be changed without rebuilding:
+
+```bash
+PAGING_PAGE_SIZE=2 docker compose up -d
+```
+
+`appsettings.json` is baked into the image at build time, so on-disk edits to `Paging:PageSize` only take effect after a rebuild — the environment variable is the runtime lever (compose maps it to `Paging__PageSize`).
+
+### Local development
+
+Requires .NET 8 SDK and Node 20+.
+
+```bash
+# API — http://localhost:8080 (Swagger UI at /swagger in Development)
+dotnet run --project backend/UrlShortener.Api
+
+# Frontend — http://localhost:3000, proxying API routes to :8080
+cd frontend
+npm install
+npm run dev
+```
+
+The database file is created next to the API project on first start (`urlshortener.db`, see `DatabasePath`).
+
+### Tests
+
+```bash
+cd backend && dotnet test      # unit + integration (SQLite, full HTTP stack)
+cd frontend && npm test        # component, hook and API-client tests
+cd frontend && npm run lint    # ESLint over the frontend source
+cd frontend && npm run build   # type-check (tsc) + production bundle
+```
+
+---
+
+## API
 
 | Method | Path | Description |
-|--------|------|-------------|
+|---|---|---|
 | `POST` | `/shorten` | Create a shortened URL |
-| `GET` | `/urls` | List all shortened URLs |
+| `GET` | `/urls?page=N` | List shortened URLs, newest first, one page at a time |
 | `GET` | `/{alias}` | Redirect to the full URL |
 | `DELETE` | `/{alias}` | Delete a shortened URL |
 
-### POST /shorten
+`shortUrl` is built from the host the request arrived on (`{scheme}://{host}/{alias}`), so it is `http://localhost:3000/...` through the Docker proxy and `http://localhost:8080/...` when calling the API directly in development.
+
+### `POST /shorten`
 
 ```json
-// Request
 {
   "fullUrl": "https://example.com/very/long/path",
-  "customAlias": "my-alias"   // optional
+  "customAlias": "my-alias"
 }
+```
 
-// Response 201
+`customAlias` is optional; when omitted a 7-character alias is generated.
+
+**201 Created**
+
+```json
 {
   "alias": "my-alias",
   "fullUrl": "https://example.com/very/long/path",
-  "shortUrl": "http://localhost:8080/my-alias"
+  "shortUrl": "http://localhost:3000/my-alias"
 }
 ```
 
-Returns `400` if the URL is invalid, the alias is malformed, or the alias is already taken.
+**400 Bad Request** when `fullUrl` is missing or not a valid `http`/`https` URL, the alias is malformed or reserved, or the alias is already taken.
 
-### GET /urls
+### `GET /urls`
+
+Returns one page, newest first. The page size is server-side configuration (`Paging:PageSize`, default 20); the caller chooses only the page.
+
+**200 OK**
 
 ```json
-// Response 200
-[
-  {
-    "alias": "my-alias",
-    "fullUrl": "https://example.com/very/long/path",
-    "shortUrl": "http://localhost:8080/my-alias"
-  }
-]
+{
+  "items": [
+    {
+      "alias": "my-alias",
+      "fullUrl": "https://example.com/very/long/path",
+      "shortUrl": "http://localhost:3000/my-alias"
+    }
+  ],
+  "page": 1,
+  "pageSize": 5,
+  "totalCount": 1,
+  "totalPages": 1
+}
 ```
 
-### GET /{alias}
+A missing page, or one below 1, falls back to page 1. A page past the end returns an empty `items` array with the real `totalCount`/`totalPages`.
 
-Returns `302 Redirect` to the full URL, or `404` if the alias doesn't exist.
+### `GET /{alias}`
 
-### DELETE /{alias}
+`302 Found` with a `Location` header pointing at the full URL, or `404 Not Found`.
 
-Returns `204 No Content` on success, `404` if alias not found.
+### `DELETE /{alias}`
+
+`204 No Content` when a row was deleted, `404 Not Found` when the alias does not exist.
+
+### Errors
+
+Unexpected failures return `500`; rejected input returns `400`. Both use the same envelope (an untrusted `Host` header is rejected earlier with a plain `400`):
+
+```json
+{ "error": "The alias 'my-alias' is already taken." }
+```
 
 ---
 
-## Design decisions & assumptions
+## Configuration
 
-**Persistence** — SQLite via EF Core. Zero-dependency, file-based, and entirely sufficient for this exercise. The database file path is configurable via `DatabasePath` in `appsettings.json` or an environment variable, and is volume-mounted in Docker so data survives container restarts.
+| Setting | Default | Purpose |
+|---|---|---|
+| `DatabasePath` | `urlshortener.db` | SQLite file location (`/data/urlshortener.db` in the image) |
+| `Paging:PageSize` | `20` if unset; `5` in `appsettings.json` and compose | Entries per page; validated as positive at startup |
+| `AllowedOrigins` | localhost:3000 / :5173 | CORS origins, for running the API and dev server separately |
+| `AllowedHosts` | `localhost;127.0.0.1` | Host names accepted in the `Host` header; must not be `*` |
 
-**Alias validation** — Aliases must be 2–64 characters, containing only letters, numbers, and hyphens. This mirrors typical URL shortener conventions and avoids characters that are awkward in URLs.
+Any setting can be overridden by environment variables using ASP.NET Core's `__` convention, e.g. `Paging__PageSize=10`.
 
-**Random alias generation** — 
+---
 
-**Error handling** — A global exception middleware catches unhandled exceptions and returns a clean JSON `{ "error": "..." }` envelope. Domain errors (duplicate alias, invalid input) are surfaced as typed exceptions from the service layer, translated to 400s in the controller.
+## Design notes
 
-**Testing** — The backend has both unit tests (service layer, in-memory EF) and integration tests (`WebApplicationFactory` + in-memory EF, full HTTP stack). The frontend has component tests (React Testing Library) and service layer tests (mocked fetch).
+**Persistence** — SQLite via EF Core: a single file, no database server to run, volume-mounted in Docker so data survives `docker compose down`. The schema is created on startup with `EnsureCreated`.
 
-**Frontend** — Intentionally lightweight: a custom hook (`useUrlShortener`) owns all state and API interaction; components are purely presentational. No external state management library is needed at this scale.
+**Aliases** — 2–64 characters, ASCII letters/digits/hyphens only. Custom aliases are trimmed and folded to lowercase, then validated in one place, an `Alias` value object that also owns random generation (7 characters, lowercase + digits), so writing, reading and deleting all agree on what an alias is. The names `urls`, `shorten` and `swagger` are reserved and rejected with `400`. Generated aliases rely on the database's unique index: a rare collision returns `400` as an alias already taken.
 
-**CORS** — Allowed origins are configured in `appsettings.json`. In the Docker Compose setup, the Nginx reverse proxy means the frontend and API appear on the same origin to the browser, so CORS is only relevant in local development.
+**Paging and ordering** — `GET /urls` pages in the database with `Skip`/`Take`, ordered by `CreatedAt` descending with `Id` as a tiebreaker so entries cannot shuffle between pages when timestamps collide.
+
+**Delete** — a single `ExecuteDelete` statement rather than read-then-remove, so two concurrent deletes cannot both load the row and then fight over it; the loser deletes zero rows and gets a 404 instead of a 500.
+
+**Cancellation** — every API and service method takes a `CancellationToken`, bound to `RequestAborted` by MVC, so work stops when the client disconnects. The SQLite provider does not observe the token for `ExecuteDelete`, so that path checks it explicitly.
+
+**Error handling** — expected failures (invalid alias, alias taken) are typed domain exceptions; `GlobalExceptionMiddleware` maps them to `400` with an `{ "error": ... }` body and logs them at information level. Anything else becomes a logged `500`.
+
+**Front end** — a single `useUrlShortener` hook owns state and API interaction; components (`UrlTable`, `Pagination`, `ShortenForm`, `ResultBanner`) are presentational. Deleting refetches the current page rather than splicing locally, and stepping back a page when the last one empties.
+
+**Testing** — the API is covered by service-level tests and integration tests through `WebApplicationFactory` against in-memory SQLite (real provider, real HTTP pipeline). The front end has component, hook and API-client tests.

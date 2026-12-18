@@ -12,18 +12,11 @@ frontend/dist/
 # IDE
 .idea/
 .vscode/
+.vs/
 *.user
+*.suo
+*.vsidx
 
 # OS
 .DS_Store
 Thumbs.db
-
-# Visual Studio
-*.vsidx
-*.json
-*.suo
-*.manifest
-*.testlog
-*.config
-*.bin
-*.v2
