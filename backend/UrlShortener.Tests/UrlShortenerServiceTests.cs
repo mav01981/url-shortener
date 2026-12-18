@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using UrlShortener.Api.Data;
 using UrlShortener.Api.Exceptions;
 using UrlShortener.Api.Models;
@@ -11,6 +12,7 @@ namespace UrlShortener.Tests;
 
 public class UrlShortenerServiceTests : IDisposable
 {
+    private readonly string _connectionString;
     private readonly SqliteConnection _connection;
     private readonly AppDbContext _db;
     private readonly UrlShortenerService _sut;
@@ -25,7 +27,10 @@ public class UrlShortenerServiceTests : IDisposable
         // SQLite, not the InMemory provider: InMemory cannot translate ExecuteDeleteAsync, which
         // DeleteAsync uses to remove a row in one statement. SQLite also enforces the unique index
         // on Alias, so a duplicate that the real database would reject cannot slip through here.
-        _connection = new SqliteConnection("Data Source=:memory:");
+        // Shared cache so a second connection can reach the same in-memory database (the race test
+        // needs a competing writer); this keeper connection keeps the database alive.
+        _connectionString = $"Data Source=file:urltests-{Guid.NewGuid()}?mode=memory&cache=shared";
+        _connection = new SqliteConnection(_connectionString);
         _connection.Open();
 
         var options = new DbContextOptionsBuilder<AppDbContext>()
@@ -108,6 +113,28 @@ public class UrlShortenerServiceTests : IDisposable
 
         await _sut.Invoking(s => s.ShortenAsync(request, BaseUrl, _ct))
             .Should().ThrowAsync<InvalidAliasException>();
+    }
+
+    [Fact]
+    public async Task ShortenAsync_WithNonAsciiAlias_ThrowsInvalidAliasException()
+    {
+        var request = new ShortenUrlRequest { FullUrl = "https://example.com", CustomAlias = "café" };
+
+        await _sut.Invoking(s => s.ShortenAsync(request, BaseUrl, _ct))
+            .Should().ThrowAsync<InvalidAliasException>();
+    }
+
+    [Theory]
+    [InlineData("urls")]
+    [InlineData("shorten")]
+    [InlineData("URLS")]
+    public async Task ShortenAsync_WithReservedAlias_ThrowsInvalidAliasException(string alias)
+    {
+        var request = new ShortenUrlRequest { FullUrl = "https://example.com", CustomAlias = alias };
+
+        await _sut.Invoking(s => s.ShortenAsync(request, BaseUrl, _ct))
+            .Should().ThrowAsync<InvalidAliasException>()
+            .WithMessage("*reserved*");
     }
 
     [Fact]
@@ -328,5 +355,65 @@ public class UrlShortenerServiceTests : IDisposable
             .Should().ThrowAsync<OperationCanceledException>();
 
         (await _sut.GetFullUrlAsync("never", _ct)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task GetAllAsync_WithCancelledToken_Throws()
+    {
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+
+        await _sut.Invoking(s => s.GetAllAsync(BaseUrl, new PageRequest(1, 20), cancelled.Token))
+            .Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task GetFullUrlAsync_WithCancelledToken_Throws()
+    {
+        await _sut.ShortenAsync(
+            new ShortenUrlRequest { FullUrl = "https://example.com", CustomAlias = "cancel-me" }, BaseUrl, _ct);
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+
+        await _sut.Invoking(s => s.GetFullUrlAsync("cancel-me", cancelled.Token))
+            .Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    // --- Concurrency ---
+
+    // Another request commits the same alias just before this context's insert runs. The unique
+    // index rejects ours; the service must still report "already taken" (a 400), not let the
+    // DbUpdateException escape as a 500.
+    [Fact]
+    public async Task ShortenAsync_WhenAnotherRequestTakesTheAliasBeforeSave_ThrowsAliasAlreadyTakenException()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(_connection)
+            .AddInterceptors(new InsertCollidingAliasInterceptor(_connectionString, "raced"))
+            .Options;
+        await using var db = new AppDbContext(options);
+        var sut = new UrlShortenerService(db);
+        var request = new ShortenUrlRequest { FullUrl = "https://example.com", CustomAlias = "raced" };
+
+        await sut.Invoking(s => s.ShortenAsync(request, BaseUrl, _ct))
+            .Should().ThrowAsync<AliasAlreadyTakenException>()
+            .WithMessage("*raced*");
+    }
+
+    // Runs inside SaveChangesAsync, just before the insert. Writes the colliding row from a
+    // separate connection, the way a concurrent request would.
+    private sealed class InsertCollidingAliasInterceptor(string connectionString, string alias) : SaveChangesInterceptor
+    {
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connectionString).Options;
+            await using var other = new AppDbContext(options);
+            other.ShortenedUrls.Add(new ShortenedUrl { Alias = alias, FullUrl = "https://winner.example" });
+            await other.SaveChangesAsync(cancellationToken);
+            return result;
+        }
     }
 }

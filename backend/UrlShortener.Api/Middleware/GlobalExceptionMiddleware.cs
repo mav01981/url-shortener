@@ -20,6 +20,11 @@ public class GlobalExceptionMiddleware
         {
             await _next(context);
         }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            // The client disconnected; nobody is left to read a response.
+            return;
+        }
         catch (DomainException ex)
         {
             // Expected: the caller sent something we can't accept. Not a server fault, so this
@@ -39,6 +44,9 @@ public class GlobalExceptionMiddleware
 
     private static async Task WriteErrorResponseAsync(HttpContext context, int statusCode, string message)
     {
+        // The response has already started, so the status and body can no longer be changed.
+        if (context.Response.HasStarted) return;
+
         context.Response.ContentType = "application/json";
         context.Response.StatusCode = statusCode;
 

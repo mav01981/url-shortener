@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using UrlShortener.Api.Data;
 using UrlShortener.Api.Exceptions;
@@ -21,12 +22,14 @@ public class UrlShortenerService : IUrlShortenerService
             : Alias.Normalize(request.CustomAlias);
 
         if (!alias.IsWellFormed)
+        {
             throw new InvalidAliasException($"Alias may only contain letters, numbers, and hyphens ({Alias.MinLength}–{Alias.MaxLength} characters).");
+        }
 
-        var exists = await _db.ShortenedUrls.AnyAsync(u => u.Alias == alias.Value, ct);
-
-        if (exists)
-            throw new AliasAlreadyTakenException(alias.Value);
+        if (alias.IsReserved)
+        {
+            throw new InvalidAliasException($"The alias '{alias.Value}' is reserved.");
+        }
 
         var entry = new ShortenedUrl
         {
@@ -35,14 +38,26 @@ public class UrlShortenerService : IUrlShortenerService
         };
 
         _db.ShortenedUrls.Add(entry);
-        await _db.SaveChangesAsync(ct);
 
-        return new ShortenUrlResponse
+        try
         {
-            Alias = alias.Value,
-            FullUrl = request.FullUrl,
-            ShortUrl = $"{baseUrl}/{alias.Value}"
-        };
+            await _db.SaveChangesAsync(ct);
+
+            return new ShortenUrlResponse
+            {
+                Alias = alias.Value,
+                FullUrl = request.FullUrl,
+                ShortUrl = $"{baseUrl}/{alias.Value}"
+            };
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is SqliteException
+        {
+            SqliteExtendedErrorCode: 2067
+        })
+        {
+            // SQLite UNIQUE constraint violation
+            throw new AliasAlreadyTakenException(alias.Value);
+        }
     }
 
     public async Task<string?> GetFullUrlAsync(string alias, CancellationToken ct)

@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using UrlShortener.Api.Data;
 using UrlShortener.Api.Middleware;
@@ -7,7 +8,20 @@ using UrlShortener.Api.Services;
 var builder = WebApplication.CreateBuilder(args);
 
 // --- Services ---
-builder.Services.AddControllers();
+builder.Services.AddControllers()
+    .ConfigureApiBehaviorOptions(options =>
+    {
+        options.InvalidModelStateResponseFactory = context =>
+        {
+            var message = context.ModelState.Values
+                .SelectMany(static entry => entry.Errors)
+                .Select(static error => error.ErrorMessage)
+                .FirstOrDefault(static msg => !string.IsNullOrWhiteSpace(msg))
+                ?? "Invalid request.";
+
+            return new BadRequestObjectResult(new { error = message });
+        };
+    });
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
 {
@@ -28,9 +42,28 @@ builder.Services.AddOptions<PagingOptions>()
     .Validate(o => o.PageSize > 0, "Paging:PageSize must be greater than zero.")
     .ValidateOnStart();
 
-// CORS – allow the React dev server and any configured frontend origin
+// Host filtering: the short URL is built from the request Host header, so only listed host
+// names are trusted. Fail startup when none are configured, and never allow a wildcard.
+var allowedHosts = (builder.Configuration["AllowedHosts"] ?? string.Empty)
+    .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+if (allowedHosts.Length == 0)
+    throw new InvalidOperationException("AllowedHosts must configure at least one host.");
+
+if (allowedHosts.Contains("*", StringComparer.Ordinal))
+    throw new InvalidOperationException("AllowedHosts must not contain a wildcard '*'.");
+
+// CORS – allow the React dev server and any configured frontend origin.
+// Fail startup when no origins are configured, and never allow a wildcard.
 var allowedOrigins = builder.Configuration.GetSection("AllowedOrigins").Get<string[]>()
-    ?? ["http://localhost:3000", "http://localhost:5173" ,"*"];
+    ?.Where(static origin => !string.IsNullOrWhiteSpace(origin))
+    .ToArray();
+
+if (allowedOrigins is null || allowedOrigins.Length == 0)
+    throw new InvalidOperationException("AllowedOrigins must configure at least one origin.");
+
+if (allowedOrigins.Contains("*", StringComparer.Ordinal))
+    throw new InvalidOperationException("AllowedOrigins must not contain a wildcard '*'.");
 
 builder.Services.AddCors(options =>
 {

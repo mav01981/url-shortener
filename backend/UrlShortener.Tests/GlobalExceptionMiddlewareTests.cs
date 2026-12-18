@@ -1,0 +1,79 @@
+using FluentAssertions;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Logging.Abstractions;
+using UrlShortener.Api.Exceptions;
+using UrlShortener.Api.Middleware;
+using Xunit;
+
+namespace UrlShortener.Tests;
+
+public class GlobalExceptionMiddlewareTests
+{
+    [Fact]
+    public async Task InvokeAsync_WhenClientDisconnects_DoesNotWriteAResponse()
+    {
+        var sut = new GlobalExceptionMiddleware(
+            _ => throw new OperationCanceledException("client gone"),
+            NullLogger<GlobalExceptionMiddleware>.Instance);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var context = new DefaultHttpContext { RequestAborted = cts.Token };
+        var body = new MemoryStream();
+        context.Response.Body = body;
+
+        // A disconnect is not a server error: let the request end quietly.
+        await sut.Invoking(s => s.InvokeAsync(context)).Should().NotThrowAsync();
+
+        context.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
+        body.Length.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WhenResponseAlreadyStarted_DoesNotThrowOrOverwriteIt()
+    {
+        var sut = new GlobalExceptionMiddleware(
+            _ => throw new InvalidAliasException("too late to change the response"),
+            NullLogger<GlobalExceptionMiddleware>.Instance);
+        var context = new DefaultHttpContext();
+        context.Features.Set<IHttpResponseFeature>(new StartedResponseFeature());
+        var body = new MemoryStream();
+        context.Response.Body = body;
+
+        // The status and body are already on the wire; writing again would fail or corrupt them.
+        await sut.Invoking(s => s.InvokeAsync(context)).Should().NotThrowAsync();
+
+        body.Length.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WhenDomainException_Returns400WithErrorEnvelope()
+    {
+        var sut = new GlobalExceptionMiddleware(
+            _ => throw new InvalidAliasException("The alias is reserved."),
+            NullLogger<GlobalExceptionMiddleware>.Instance);
+        var context = new DefaultHttpContext();
+        var body = new MemoryStream();
+        context.Response.Body = body;
+
+        await sut.InvokeAsync(context);
+
+        context.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        context.Response.ContentType.Should().Be("application/json");
+        body.Position = 0;
+        using var json = System.Text.Json.JsonDocument.Parse(body);
+        json.RootElement.GetProperty("error").GetString().Should().Be("The alias is reserved.");
+    }
+
+    private sealed class StartedResponseFeature : IHttpResponseFeature
+    {
+        public int StatusCode { get; set; } = StatusCodes.Status200OK;
+        public string? ReasonPhrase { get; set; }
+        public IHeaderDictionary Headers { get; set; } = new HeaderDictionary();
+        public Stream Body { get; set; } = Stream.Null;
+        public bool HasStarted => true;
+
+        public void OnStarting(Func<object, Task> callback, object state) { }
+        public void OnCompleted(Func<object, Task> callback, object state) { }
+    }
+}

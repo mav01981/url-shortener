@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ShortenUrlResponse } from '../types/api';
 
 interface ResultBannerProps {
@@ -7,12 +7,23 @@ interface ResultBannerProps {
 }
 
 export function ResultBanner({ result, onDismiss }: ResultBannerProps) {
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (resetTimer.current) clearTimeout(resetTimer.current);
+  }, []);
 
   const copy = async () => {
-    await navigator.clipboard.writeText(result.shortUrl);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      await navigator.clipboard.writeText(result.shortUrl);
+      setCopyStatus('copied');
+      if (resetTimer.current) clearTimeout(resetTimer.current);
+      resetTimer.current = setTimeout(() => setCopyStatus('idle'), 2000);
+    } catch {
+      // Clipboard access can be blocked (for example on plain HTTP).
+      setCopyStatus('failed');
+    }
   };
 
   return (
@@ -31,7 +42,7 @@ export function ResultBanner({ result, onDismiss }: ResultBannerProps) {
         </div>
         <div className="result-banner__actions">
           <button className="btn-secondary" onClick={copy} aria-label="Copy short URL">
-            {copied ? 'Copied!' : 'Copy'}
+            {copyStatus === 'copied' ? 'Copied!' : copyStatus === 'failed' ? 'Copy failed' : 'Copy'}
           </button>
           <button className="btn-ghost" onClick={onDismiss} aria-label="Dismiss">
             ✕

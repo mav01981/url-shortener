@@ -15,7 +15,7 @@ public class AppDbContext : DbContext
         {
             entity.HasKey(e => e.Id);
             entity.HasIndex(e => e.Alias).IsUnique();
-            entity.Property(e => e.Alias).IsRequired().HasMaxLength(128);
+            entity.Property(e => e.Alias).IsRequired().HasMaxLength(64).UseCollation("NOCASE");
             entity.Property(e => e.FullUrl).IsRequired().HasMaxLength(2048);
         });
     }

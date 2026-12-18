@@ -54,6 +54,21 @@ public class UrlsControllerIntegrationTests : IClassFixture<WebApplicationFactor
     // --- POST /shorten ---
 
     [Fact]
+    public async Task Request_WithUntrustedHostHeader_Returns400()
+    {
+        var client = CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/shorten")
+        {
+            Content = JsonContent.Create(new { fullUrl = "https://example.com" })
+        };
+        request.Headers.Host = "evil.example";
+
+        var response = await client.SendAsync(request);
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
     public async Task Post_Shorten_ValidRequest_Returns201WithShortUrl()
     {
         var client = CreateClient();
@@ -113,6 +128,23 @@ public class UrlsControllerIntegrationTests : IClassFixture<WebApplicationFactor
         body.RootElement.GetProperty("alias").GetString().Should().Be("my-alias");
         body.RootElement.GetProperty("fullUrl").GetString().Should().Be("https://example.com/very/long/path");
         body.RootElement.GetProperty("shortUrl").GetString().Should().Be("http://localhost/my-alias");
+    }
+
+    [Fact]
+    public async Task Post_Shorten_UppercaseCustomAlias_IsFoldedToLowercase()
+    {
+        var client = CreateClient();
+
+        var response = await client.PostAsJsonAsync("/shorten",
+            new { fullUrl = "https://example.com", customAlias = "MyBrand" });
+
+        response.StatusCode.Should().Be(HttpStatusCode.Created);
+        var body = await response.Content.ReadFromJsonAsync<ShortenUrlResponse>();
+        body!.Alias.Should().Be("mybrand");
+        response.Headers.Location!.ToString().Should().Be("/mybrand");
+
+        var redirect = await client.GetAsync("/MYBRAND");
+        redirect.StatusCode.Should().Be(HttpStatusCode.Redirect);
     }
 
     [Fact]
@@ -187,23 +219,59 @@ public class UrlsControllerIntegrationTests : IClassFixture<WebApplicationFactor
     }
 
     [Fact]
-    public async Task Post_Shorten_MissingFullUrl_Returns400()
+    public async Task Post_Shorten_NonAsciiAlias_Returns400FromDomainMapping()
+    {
+        var client = CreateClient();
+
+        // Non-ASCII letters used to sail through validation, then fail while setting the Location
+        // header: a 500 from the response, with the row already inserted.
+        var response = await client.PostAsJsonAsync("/shorten",
+            new { fullUrl = "https://example.com", customAlias = "naïve" });
+
+        await AssertRejectedAsInvalidAliasAsync(response);
+    }
+
+    [Fact]
+    public async Task Post_Shorten_ReservedAlias_Returns400FromDomainMapping()
+    {
+        var client = CreateClient();
+
+        // "urls" used to be accepted (201), then GET /urls returned the list instead of a redirect,
+        // so the created short link could never work.
+        var response = await client.PostAsJsonAsync("/shorten",
+            new { fullUrl = "https://example.com", customAlias = "urls" });
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        body.RootElement.GetProperty("error").GetString().Should().Contain("reserved");
+    }
+
+    [Fact]
+    public async Task Post_Shorten_MissingFullUrl_Returns400WithErrorEnvelope()
     {
         var client = CreateClient();
 
         var response = await client.PostAsJsonAsync("/shorten", new { customAlias = "abc" });
 
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        body.RootElement.GetProperty("error").GetString().Should().Be("fullUrl is required.");
     }
 
-    [Fact]
-    public async Task Post_Shorten_InvalidUrl_Returns400()
+    [Theory]
+    [InlineData("not-a-url")]
+    [InlineData("ftp://example.com/file")]
+    [InlineData("javascript:alert(1)")]
+    [InlineData("http://")]
+    public async Task Post_Shorten_InvalidOrUnsupportedUrl_Returns400(string fullUrl)
     {
         var client = CreateClient();
 
-        var response = await client.PostAsJsonAsync("/shorten", new { fullUrl = "not-a-url" });
+        var response = await client.PostAsJsonAsync("/shorten", new { fullUrl });
 
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        body.RootElement.GetProperty("error").GetString().Should().Be("fullUrl must be a valid URL.");
     }
 
     // --- GET /{alias} (redirect) ---
@@ -347,6 +415,35 @@ public class UrlsControllerIntegrationTests : IClassFixture<WebApplicationFactor
         // A page number below the first is answered with the first page, not a failure.
         pageZero!.Page.Should().Be(1);
         pageZero.Items.Should().HaveCount(pageSize);
+    }
+
+    [Fact]
+    public async Task Get_Urls_NonNumericPage_Returns400WithErrorEnvelope()
+    {
+        var client = CreateClient();
+
+        var response = await client.GetAsync("/urls?page=abc");
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        body.RootElement.GetProperty("error").GetString().Should().NotBeNullOrWhiteSpace();
+    }
+
+    [Theory]
+    [InlineData(500_000_000)]   // (page - 1) * pageSize overflows int and used to wrap negative
+    [InlineData(int.MaxValue)]
+    public async Task Get_Urls_HugePageNumber_ReturnsEmptyPage(int page)
+    {
+        var client = CreateClient();
+        await client.PostAsJsonAsync("/shorten", new { fullUrl = "https://example.com", customAlias = "huge-page" });
+
+        var response = await client.GetAsync($"/urls?page={page}");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await response.Content.ReadFromJsonAsync<UrlListPage>();
+        body!.Items.Should().BeEmpty();
+        body.TotalCount.Should().Be(1);
+        body.TotalPages.Should().Be(1);
     }
 
     // --- DELETE /{alias} ---

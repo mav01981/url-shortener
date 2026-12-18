@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
+using UrlShortener.Api.Extensions;
 using UrlShortener.Api.Models;
 using UrlShortener.Api.Options;
 using UrlShortener.Api.Services;
@@ -28,6 +29,7 @@ public class UrlsController : ControllerBase
     {
         var shortened = await _service.ShortenAsync(request, GetBaseUrl(), ct);
 
+        _logger.LogShortUrlCreated(shortened.Alias);
         return Created($"/{shortened.Alias}", shortened);
     }
 
@@ -39,6 +41,7 @@ public class UrlsController : ControllerBase
         var pageRequest = new PageRequest(Math.Max(page ?? 1, 1), _paging.PageSize);
 
         var urls = await _service.GetAllAsync(GetBaseUrl(), pageRequest, ct);
+        _logger.LogListRequested(pageRequest.Page, pageRequest.PageSize, urls.Items.Count);
         return Ok(urls);
     }
 
@@ -50,8 +53,12 @@ public class UrlsController : ControllerBase
     {
         var fullUrl = await _service.GetFullUrlAsync(alias, ct);
         if (fullUrl is null)
+        {
+            _logger.LogAliasNotFound(alias, "redirect");
             return NotFound(new { error = $"No URL found for alias '{alias}'." });
+        }
 
+        _logger.LogRedirected(alias);
         return Redirect(fullUrl);
     }
 
@@ -62,12 +69,14 @@ public class UrlsController : ControllerBase
     public async Task<IActionResult> Delete(string alias, CancellationToken ct)
     {
         var deleted = await _service.DeleteAsync(alias, ct);
-        
+
         if (!deleted)
         {
+            _logger.LogAliasNotFound(alias, "delete");
             return NotFound(new { error = $"No URL found for alias '{alias}'." });
         }
 
+        _logger.LogAliasDeleted(alias);
         return NoContent();
     }
 

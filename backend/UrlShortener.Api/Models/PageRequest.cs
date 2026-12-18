@@ -6,5 +6,10 @@ namespace UrlShortener.Api.Models;
 public readonly record struct PageRequest(int Page, int PageSize)
 {
     /// <summary>Rows to skip to reach the start of this page.</summary>
-    public int Skip => (Page - 1) * PageSize;
+    /// <remarks>
+    /// Computed in <see cref="long"/> and clamped: a huge page number would otherwise overflow
+    /// <see cref="int"/> and wrap to a negative skip, which returns the first page's rows under
+    /// the requested page number.
+    /// </remarks>
+    public int Skip => (int)Math.Min((long)(Page - 1) * PageSize, int.MaxValue);
 }

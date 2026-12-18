@@ -5,10 +5,18 @@ namespace UrlShortener.Api.Models;
 public class ShortenUrlRequest
 {
     [Required(ErrorMessage = "fullUrl is required.")]
-    [Url(ErrorMessage = "fullUrl must be a valid URL.")]
-    public required string FullUrl { get; set; }
+    [HttpUrl(ErrorMessage = HttpUrl.ErrorMessage)]
+    public string FullUrl { get; set; } = string.Empty;
 
     public string? CustomAlias { get; set; }
+}
+
+// Only http and https are accepted: the redirect must land on a web page, not on other schemes
+// such as ftp or javascript. Matches the front end's URL check.
+[AttributeUsage(AttributeTargets.Property)]
+public sealed class HttpUrlAttribute : ValidationAttribute
+{
+    public override bool IsValid(object? value) => HttpUrl.IsValid(value as string);
 }
 
 public class ShortenUrlResponse
